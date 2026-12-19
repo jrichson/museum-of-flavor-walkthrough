@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta property="og:title" content="Museum of Flavor | Virtual Walkthrough">
+<meta property="og:description" content="Walk every flavor room of the Museum of Flavor in 3D.">
+<meta property="og:image" content="https://jrichson.github.io/museum-of-flavor-walkthrough/preview.jpg">
+<meta property="og:url" content="https://jrichson.github.io/museum-of-flavor-walkthrough/">
+<meta name="twitter:card" content="summary_large_image">
+<title>Museum of Flavor | Virtual Walkthrough</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/poppins@5.0.8/400.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/poppins@5.0.8/700.css">
+<style>
+  :root { --red:#E5412D; --cream:#FFF4EA; --ink:#2B1B17; --pink:#E8287F; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; overflow:hidden; background:#1b1418; font-family:Poppins,system-ui,sans-serif; color:var(--ink); touch-action:none; }
+  canvas#gl { display:block; width:100vw; height:100vh; }
+  .hud { position:fixed; pointer-events:none; z-index:5; }
+  #room { top:16px; left:16px; background:rgba(255,244,234,.92); border-radius:14px; padding:10px 16px; box-shadow:0 6px 20px rgba(0,0,0,.25); }
+  #room .k { font-size:11px; letter-spacing:.12em; text-transform:uppercase; opacity:.6; }
+  #room .v { font-size:22px; font-weight:700; line-height:1.15; }
+  #near { left:50%; bottom:26px; transform:translateX(-50%); background:var(--ink); color:var(--cream); padding:9px 18px; border-radius:999px; font-size:15px; opacity:0; transition:opacity .25s; white-space:nowrap; }
+  #near b { color:#FFD27A; }
+  #map { right:16px; bottom:16px; pointer-events:auto; border-radius:14px; box-shadow:0 6px 20px rgba(0,0,0,.35); background:var(--cream); cursor:crosshair; }
+  #bar { top:16px; right:16px; display:flex; gap:8px; pointer-events:auto; }
+  button { font:700 14px Poppins,system-ui,sans-serif; border:0; border-radius:999px; padding:10px 16px; cursor:pointer; background:var(--cream); color:var(--ink); box-shadow:0 6px 20px rgba(0,0,0,.25); }
+  button.primary { background:var(--red); color:#fff; }
+  #list { position:fixed; top:66px; right:16px; width:300px; max-height:calc(100vh - 330px); overflow:auto; background:var(--cream); border-radius:14px; padding:6px 0; z-index:6; display:none; box-shadow:0 6px 20px rgba(0,0,0,.35); }
+  #list h4 { margin:10px 16px 4px; font-size:11px; letter-spacing:.12em; text-transform:uppercase; opacity:.55; }
+  #list div.item { padding:7px 16px; font-size:14px; cursor:pointer; }
+  #list div.item:hover { background:#F7D9E6; }
+  #start { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center; background:linear-gradient(rgba(110,20,60,.55),rgba(110,20,60,.75)),url(preview.jpg) center/cover, #8E1F4F; color:#fff; text-align:center; }
+  #start .card { max-width:520px; padding:32px; }
+  #start h1 { font-size:46px; line-height:1; margin:0 0 6px; }
+  #start h1 small { display:block; font-size:20px; font-weight:400; opacity:.9; margin-bottom:6px; }
+  #start p { font-size:16px; opacity:.92; margin:10px 0 22px; }
+  #start .keys { font-size:13px; opacity:.85; margin-top:18px; line-height:1.7; }
+  #prog { width:260px; height:8px; border-radius:99px; background:rgba(255,255,255,.3); margin:0 auto 18px; overflow:hidden; }
+  #prog i { display:block; height:100%; width:0; background:#FFE14D; transition:width .2s; }
+  #go { font-size:18px; padding:14px 28px; background:#FFE14D; color:var(--ink); opacity:.4; pointer-events:none; }
+  #go.ready { opacity:1; pointer-events:auto; }
+  #joy { position:fixed; left:28px; bottom:28px; width:120px; height:120px; border-radius:50%; background:rgba(255,244,234,.25); border:2px solid rgba(255,244,234,.6); z-index:7; display:none; touch-action:none; }
+  #joy i { position:absolute; left:35px; top:35px; width:50px; height:50px; border-radius:50%; background:rgba(255,244,234,.9); }
+  #paused { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); z-index:6; background:rgba(43,27,23,.85); color:var(--cream); padding:14px 22px; border-radius:14px; font-size:15px; display:none; pointer-events:none; text-align:center; }
+  @media (max-width:700px){ #room .v{font-size:17px} #bar button{padding:8px 12px;font-size:12px} #list{width:calc(100vw - 32px)} }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+  "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+  "postprocessing": "https://cdn.jsdelivr.net/npm/postprocessing@6.36.4/build/index.js",
+  "n8ao": "https://cdn.jsdelivr.net/npm/n8ao@1.10.1/dist/N8AO.js"
+} }
+</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="room" class="hud"><div class="k">You are in</div><div class="v">Entry</div></div>
+<div id="near" class="hud"></div>
+<div id="bar" class="hud"><button id="tourBtn" class="primary">▶ Guided tour</button><button id="streetBtn">Street</button><button id="listBtn">Exhibits</button></div>
+<div id="list"></div>
+<canvas id="map" class="hud" width="300" height="216"></canvas>
+<div id="joy"><i></i></div>
+<div id="paused">Click to keep walking</div>
+<div id="start"><div class="card">
+  <h1><small>Welcome to the</small>Museum of Flavor</h1>
+  <p>A walkable concept model of the Philadelphia museum, built from the DI + LOL workshop floor plan and exhibit concepts. Follow the red arrows on the floor, and stand on the red camera circles for the best photos.</p>
+  <div id="prog"><i></i></div>
+  <button id="go">Loading…</button>
+  <div class="keys" id="keys"></div>
+</div></div>
+
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { N8AOPass } from "n8ao";
+
+const isTouch = matchMedia("(pointer: coarse)").matches;
+document.getElementById("keys").innerHTML = isTouch
+  ? "Left thumb: walk &nbsp;·&nbsp; Right thumb: look around<br>Tap the map to jump to a spot"
+  : "W A S D or arrows: walk &nbsp;·&nbsp; Mouse: look &nbsp;·&nbsp; Shift: walk faster<br>Click the map to jump &nbsp;·&nbsp; Esc: pause";
+
+// ---------- renderer / scene ----------
+const canvas = document.getElementById("gl");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(devicePixelRatio, isTouch ? 1.5 : 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.0;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xcfe0ee);
+scene.fog = new THREE.Fog(0xcfe0ee, 40, 90);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 200);
+camera.rotation.order = "YXZ";
+const EYE = 1.6;
+// soft image-based light so surfaces pick up gentle reflections and shading
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.95;
+scene.add(new THREE.HemisphereLight(0xfff6ee, 0x8a7a80, 0.35));
+const sunL = new THREE.DirectionalLight(0xfff1dd, 1.6); sunL.position.set(30, 40, 25); scene.add(sunL);
+// post: ambient occlusion (contact shadows in corners and under objects) + glow on neon and lights
+const composer = new EffectComposer(renderer);
+const ao = new N8AOPass(scene, camera, innerWidth, innerHeight);
+Object.assign(ao.configuration, { aoRadius: 1.2, distanceFalloff: 0.8, intensity: 2.2, renderMode: +(new URLSearchParams(location.search).get('aomode') || 0), aoSamples: isTouch ? 8 : 16, denoiseSamples: isTouch ? 4 : 8, halfRes: isTouch, gammaCorrection: false, color: new THREE.Color(0x1a0f14) });
+if (new URLSearchParams(location.search).get('ao') !== '0') composer.addPass(ao); else composer.addPass(new (await import('three/addons/postprocessing/RenderPass.js')).RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.4, 5.0);
+const Q = new URLSearchParams(location.search);
+if (Q.get('bloom') !== '0') composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// ---------- load data + model ----------
+const B2T = (x, y) => new THREE.Vector3(x, 0, -y);      // Blender plan (x,y) -> three (x, -z)
+const data = await (await fetch("museum.json")).json();
+for (const r of data.rooms) {
+  if (r.name === "Back of House") continue;
+  const cx = (r.min[0] + r.max[0]) / 2, cy = (r.min[1] + r.max[1]) / 2;
+  const area = (r.max[0] - r.min[0]) * (r.max[1] - r.min[1]);
+  const pl = new THREE.PointLight(0xfff3e6, Math.min(40, area * 0.25), 18, 2.0);
+  pl.position.copy(B2T(cx, cy)).setY(4.1); scene.add(pl);
+}
+const prog = document.querySelector("#prog i");
+const res = await fetch("museum.glb");
+const total = +res.headers.get("content-length") || 32997100;
+const reader = res.body.getReader(); const chunks = []; let got = 0;
+for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; prog.style.width = Math.min(100, got / total * 100) + "%"; }
+const buf = await new Blob(chunks).arrayBuffer();
+const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
+const gltf = await new Promise((ok, bad) => loader.parse(buf, "", ok, bad));
+gltf.scene.traverse(o => {
+  if (!o.isMesh) return;
+  const m = o.material;
+  if (/gummy/i.test(m.name) && !/backdrop/i.test(m.name) && !m.map) {            // glossy jelly candy
+    const g = new THREE.MeshPhysicalMaterial({ color: m.color, roughness: 0.08, clearcoat: 1, clearcoatRoughness: 0.05, transparent: true, opacity: 0.9,
+      emissive: m.color.clone().multiplyScalar(0.25), sheen: 0.5, sheenColor: new THREE.Color(0xffc0d0) });
+    o.material = g;
+  } else if (m.transmission > 0 || /glass/i.test(m.name) || /glass/i.test(o.name)) {
+    m.transmission = 0; m.transparent = true; m.opacity = /ice/i.test(m.name) ? 0.75 : /cube/i.test(m.name) ? 0.55 : 0.16; m.depthWrite = false; m.roughness = 0.05;
+  }
+  if (m.map) m.map.anisotropy = 8;
+  if (/^Ceiling/.test(o.name) || (m.name || "").includes("Ceiling")) m.side = THREE.DoubleSide;
+});
+scene.add(gltf.scene);
+// ---------- simple ambient animations (spin, rock, flicker, pulse) ----------
+const ANIM = [];
+function pivotFor(o, at) {
+  const bb = new THREE.Box3().setFromObject(o), c = bb.getCenter(new THREE.Vector3());
+  const pv = new THREE.Object3D(); pv.position.set(c.x, at === "bottom" ? bb.min.y : c.y, c.z);
+  o.parent.add(pv); pv.updateMatrixWorld(true); pv.attach(o); return { pv, bb };
+}
+const animNodes = [];
+gltf.scene.traverse(o => { if (o.name) animNodes.push(o); });
+for (const o of animNodes) {
+  const n = o.name.toLowerCase();
+  if (/^cyclone|^wisp|^swirl ceiling|^swirl$|^gobo/.test(n)) { const { pv } = pivotFor(o); ANIM.push({ t: "spin", o: pv, sp: n.startsWith("wisp") ? 0.9 : n.startsWith("cyclone") ? 0.7 : 0.25 }); }
+  else if (/^model chili|^chandelier glow/.test(n)) { const { pv } = pivotFor(o); ANIM.push({ t: "spin", o: pv, sp: 0.18 }); }
+  else if (/^flame/.test(n)) { const { pv } = pivotFor(o, "bottom"); ANIM.push({ t: "flicker", o: pv, ph: Math.random() * 6 }); }
+  else if (/^model hotdog/.test(n)) { const { pv, bb } = pivotFor(o); const sz = bb.getSize(new THREE.Vector3()); ANIM.push({ t: "rock", o: pv, ax: sz.x > sz.z ? "z" : "x" }); }
+  else if (/^model mint_cone/.test(n) && new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3()).y > 2) { const { pv } = pivotFor(o); ANIM.push({ t: "spin", o: pv, sp: 0.6 }); }
+  else if (/^mozzarella hammock/.test(n)) { const { pv, bb } = pivotFor(o); const sz = bb.getSize(new THREE.Vector3()); pv.position.y = bb.max.y + 2.0; ANIM.push({ t: "rock", o: pv, ax: sz.x > sz.z ? "x" : "z", amp: 0.035, sp: 1.1 }); }
+  else if (/^sprinkles|^date cluster|^arch sprinkle|^lemon lantern/.test(n)) { ANIM.push({ t: "bob", o, y0: o.position.y, ph: Math.random() * 6, amp: 0.04 }); }
+  else if (/^choc drip|^drip tip/.test(n)) { const { pv } = pivotFor(o); pv.position.y += 0; ANIM.push({ t: "drip", o: pv, ph: Math.random() * 6 }); }
+  else if (/^model lemon_tree|^model jungle_bush/.test(n)) { const { pv, bb } = pivotFor(o, "bottom"); ANIM.push({ t: "rock", o: pv, ax: "x", amp: 0.015, sp: 0.7 + Math.random() * 0.4 }); }
+  else if (/^lolly$|^lolly rim/.test(n)) { const { pv } = pivotFor(o); ANIM.push({ t: "spinz", o: pv, sp: 0.6 }); }
+  else if (/^rolling gumball|^candy fill/.test(n)) { ANIM.push({ t: "bob", o, y0: o.position.y, ph: Math.random() * 6, amp: 0.02 }); }
+  else if (/^steam/.test(n)) { const { pv } = pivotFor(o, "bottom"); ANIM.push({ t: "flicker", o: pv, ph: Math.random() * 6, slow: true }); }
+}
+const pulseMats = new Set();
+gltf.scene.traverse(o => { if (o.isMesh && /Ember Ring|Portal Glow|Marquee Bulb|Chili Core Glow|Medal Glow|Ice Glow|Ice Core|Neon|Hot Coal|Salt Lamp|Hub Screen|Window Glow|Gold Trail|Floor Cue|Pink Uplight|Mint Glow|Candy Wisp|Room Letters/i.test(o.material.name || "")) pulseMats.add(o.material); });
+for (const m of pulseMats) { m.userData.base = m.emissiveIntensity || 1; m.userData.ph = (m.name.length * 1.7) % 6.28; m.userData.screen = /Hub Screen|Room Letters/i.test(m.name); }
+const animScreens = [];
+gltf.scene.traverse(o => { if (o.isMesh && /^MoF Anim Screen|^Anim Screen/i.test(o.material.name || "") && o.material.map) {
+  const m = o.material.clone(); m.map = m.map.clone(); m.map.repeat.set(0.5, 0.5); m.map.needsUpdate = true;
+  if (m.emissiveMap) { m.emissiveMap = m.map; } o.material = m; animScreens.push({ m, ph: animScreens.length * 1.3 }); } });
+const FR = [[0, 0], [0.5, 0], [0, 0.5], [0.5, 0.5]];
+// lobby TV: looping muted promo video
+const PROMO_SRC = "promo.mp4";
+const promoVid = document.createElement("video");
+Object.assign(promoVid, { muted: true, loop: true, playsInline: true, crossOrigin: "anonymous", preload: "auto" });
+promoVid.setAttribute("playsinline", ""); promoVid.setAttribute("muted", "");
+if (!PROMO_SRC.startsWith("PROMO")) {
+  promoVid.src = PROMO_SRC;
+  const vt = new THREE.VideoTexture(promoVid); vt.colorSpace = THREE.SRGBColorSpace; vt.flipY = false;
+  gltf.scene.traverse(o => { if (o.isMesh && /What Makes Flavor/i.test(o.material.name || "")) {
+    const m = o.material.clone(); m.map = vt; m.emissiveMap = vt; m.emissive = new THREE.Color(1, 1, 1); m.emissiveIntensity = 0.9; o.material = m; } });
+  const kick = () => promoVid.play().catch(() => {});
+  kick(); document.addEventListener("pointerdown", kick, { once: true }); document.addEventListener("keydown", kick, { once: true });
+}
+// gumballs zooming along the glass tracks
+const ROLL = [];
+for (const P of (data.paths || [])) {
+  const curve = new THREE.CatmullRomCurve3(P.pts.map(q => new THREE.Vector3(q[0], q[2], -q[1])), P.closed);
+  const len = curve.getLength();
+  const im = new THREE.InstancedMesh(new THREE.SphereGeometry(P.r, 12, 10), new THREE.MeshStandardMaterial({ roughness: 0.25, metalness: 0.05 }), P.n);
+  for (let i = 0; i < P.n; i++) im.setColorAt(i, new THREE.Color("#" + P.cols[i % P.cols.length]));
+  im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(im);
+  ROLL.push({ curve, len, im, P, m: new THREE.Matrix4() });
+}
+function animate(t) {
+  for (const R of ROLL) for (let i = 0; i < R.P.n; i++) {
+    const u = ((t * R.P.speed / R.len) + i / R.P.n) % 1; const q = R.curve.getPointAt(u);
+    R.m.makeTranslation(q.x, q.y + R.P.r * 0.6, q.z); R.im.setMatrixAt(i, R.m);
+  }
+  for (const R of ROLL) R.im.instanceMatrix.needsUpdate = true;
+  for (const s of animScreens) { const f = FR[Math.floor(t / 0.9 + s.ph) % 4]; s.m.map.offset.set(f[0], f[1]); }
+  for (const a of ANIM) {
+    if (a.t === "spin") a.o.rotation.y = t * a.sp;
+    else if (a.t === "flicker") { a.o.scale.y = 1 + (a.slow ? 0.25 * Math.sin(t * 1.5 + a.ph) : 0.12 * Math.sin(t * 9 + a.ph)) + 0.06 * Math.sin(t * 23 + a.ph * 2); a.o.scale.x = a.o.scale.z = 1 - 0.04 * Math.sin(t * 13 + a.ph); }
+    else if (a.t === "rock") a.o.rotation[a.ax] = (a.amp || 0.1) * Math.sin(t * (a.sp || 1.6));
+    else if (a.t === "bob") a.o.position.y = a.y0 + a.amp * Math.sin(t * 1.3 + a.ph);
+    else if (a.t === "spinz") a.o.rotation.z = t * a.sp;
+    else if (a.t === "drip") a.o.scale.y = 1 + 0.06 * Math.sin(t * 0.8 + a.ph);
+  }
+  for (const m of pulseMats) m.emissiveIntensity = m.userData.base * (m.userData.screen ? 0.92 + 0.08 * Math.sin(t * 1.2 + m.userData.ph) : 0.7 + 0.3 * Math.sin(t * 2.2 + m.userData.ph));
+}
+gltf.scene.traverse(o => { if (o.isMesh) { o.receiveShadow = true; o.castShadow = !/Floor|Ceiling|Sidewalk|skin|Track|baffle/i.test(o.name) && !o.material.transparent; } });
+const SPOTS = [];
+for (let i = 0; i < 4; i++) {
+  const sp = new THREE.SpotLight(0xfff1dc, 45, 14, 0.7, 0.9, 1.6);
+  sp.castShadow = true; sp.shadow.mapSize.set(isTouch ? 512 : 1024, isTouch ? 512 : 1024); sp.shadow.bias = -0.0004; sp.shadow.normalBias = 0.02; sp.shadow.radius = 8; sp.shadow.blurSamples = 16;
+  scene.add(sp, sp.target); SPOTS.push(sp);
+}
+let spotTick = 0;
+function updateSpots() {
+  const near = data.exhibits.map(e => [Math.hypot(e.pos[0] - pos.x, e.pos[1] - pos.y), e]).sort((a, b) => a[0] - b[0]).slice(0, SPOTS.length);
+  near.forEach(([d, e], i) => {
+    const sp = SPOTS[i];
+    sp.position.set(e.pos[0] + 0.6, 4.4, -(e.pos[1] - 1.8));
+    sp.target.position.set(e.pos[0], 0.8, -e.pos[1]);
+  });
+}
+const go = document.getElementById("go"); go.textContent = "Start walking"; go.classList.add("ready");
+
+// ---------- collision ----------
+const PR = 0.3;
+const segs = data.walls.map(([x1, y1, x2, y2]) => [x1, y1, x2, y2]);
+// exhibit footprints rasterized from the real geometry (0.1 m cells)
+const GR = data.grid, gbytes = Uint8Array.from(atob(GR.bits), c => c.charCodeAt(0));
+function occAt(x, y) {
+  const i = Math.round(x / GR.cell), j = Math.round(y / GR.cell);
+  if (i < 0 || j < 0 || i >= GR.nx || j >= GR.ny) return false;
+  const k = j * GR.nx + i; return (gbytes[k >> 3] >> (7 - (k & 7))) & 1;
+}
+const boxes = [];
+for (const s of (data.solids || [])) boxes.push(s);
+function blockedAt(x, y) {
+  const r = 0.26;
+  for (let a = 0; a < 8; a++) if (occAt(x + Math.cos(a * Math.PI / 4) * r, y + Math.sin(a * Math.PI / 4) * r)) return true;
+  return occAt(x, y);
+}
+function collide(p) {               // p: {x,y} plan coords, pushes out of walls/boxes
+  for (let it = 0; it < 3; it++) {
+    for (const [x1, y1, x2, y2] of segs) {
+      const dx = x2 - x1, dy = y2 - y1, L2 = dx * dx + dy * dy || 1e-6;
+      let t = ((p.x - x1) * dx + (p.y - y1) * dy) / L2; t = Math.max(0, Math.min(1, t));
+      const cx = x1 + t * dx, cy = y1 + t * dy, ox = p.x - cx, oy = p.y - cy, d = Math.hypot(ox, oy), min = PR + 0.02;
+      if (d < min) { const k = (min - d) / (d || 1e-6); p.x += ox * k; p.y += oy * k; }
+    }
+    for (const [ax, ay, bx, by] of boxes) {
+      const cx = Math.max(ax, Math.min(bx, p.x)), cy = Math.max(ay, Math.min(by, p.y));
+      const ox = p.x - cx, oy = p.y - cy, d = Math.hypot(ox, oy);
+      if (d < PR) {
+        if (d > 1e-4) { const k = (PR - d) / d; p.x += ox * k; p.y += oy * k; }
+        else { const l = p.x - ax, r = bx - p.x, b = p.y - ay, t = by - p.y, m = Math.min(l, r, b, t);
+          if (m === l) p.x = ax - PR; else if (m === r) p.x = bx + PR; else if (m === b) p.y = ay - PR; else p.y = by + PR; }
+      }
+    }
+  }
+  const W = data.building.width, D = data.building.depth;
+  p.x = Math.max(-17, Math.min(W + 2, p.x)); p.y = Math.max(-17, Math.min(D - 0.4, p.y));
+}
+
+// ---------- player ----------
+const pos = { x: -11.0, y: -14.0 };   // start across the intersection, facing the corner entrance
+let yaw = -0.75, pitch = 0.16;            // yaw 0 looks toward +plan y (into the museum)
+const keys = {};
+addEventListener("keydown", e => { keys[e.code] = true; if (tour && !["Escape"].includes(e.code)) stopTour(); });
+addEventListener("keyup", e => { keys[e.code] = false; });
+let locked = false;
+function lock() { if (!isTouch) canvas.requestPointerLock(); }
+document.addEventListener("pointerlockchange", () => {
+  locked = document.pointerLockElement === canvas;
+  document.getElementById("paused").style.display = (!locked && started && !isTouch && !tour) ? "block" : "none";
+});
+document.addEventListener("mousemove", e => {
+  if (!locked) return;
+  yaw -= e.movementX * 0.0022; pitch -= e.movementY * 0.0022; pitch = Math.max(-1.3, Math.min(1.3, pitch));
+});
+canvas.addEventListener("click", () => { if (started && !locked) lock(); });
+let started = false;
+go.onclick = () => {
+  document.getElementById("start").style.display = "none"; started = true;
+  if (isTouch) document.getElementById("joy").style.display = "block"; else lock();
+};
+
+// touch: left joystick + right-side look
+const joy = document.getElementById("joy"), knob = joy.firstElementChild; let jv = { x: 0, y: 0 }, jid = null, lookId = null, lx = 0, ly = 0;
+joy.addEventListener("pointerdown", e => { jid = e.pointerId; joy.setPointerCapture(jid); moveJoy(e); });
+joy.addEventListener("pointermove", e => { if (e.pointerId === jid) moveJoy(e); });
+joy.addEventListener("pointerup", e => { if (e.pointerId === jid) { jid = null; jv = { x: 0, y: 0 }; knob.style.transform = ""; } });
+function moveJoy(e) {
+  const r = joy.getBoundingClientRect(); let dx = e.clientX - (r.left + 60), dy = e.clientY - (r.top + 60);
+  const d = Math.hypot(dx, dy), m = 45; if (d > m) { dx *= m / d; dy *= m / d; }
+  knob.style.transform = `translate(${dx}px,${dy}px)`; jv = { x: dx / m, y: dy / m }; if (tour) stopTour();
+}
+canvas.addEventListener("pointerdown", e => { if (!isTouch) return; lookId = e.pointerId; lx = e.clientX; ly = e.clientY; });
+canvas.addEventListener("pointermove", e => {
+  if (e.pointerId !== lookId) return;
+  yaw -= (e.clientX - lx) * 0.005; pitch -= (e.clientY - ly) * 0.005; pitch = Math.max(-1.2, Math.min(1.2, pitch));
+  lx = e.clientX; ly = e.clientY; if (tour) stopTour();
+});
+canvas.addEventListener("pointerup", e => { if (e.pointerId === lookId) lookId = null; });
+
+// ---------- rooms / nearest exhibit ----------
+const roomEl = document.querySelector("#room .v"), nearEl = document.getElementById("near");
+function roomAt(x, y) {
+  for (const r of data.rooms) if (x >= r.min[0] && x <= r.max[0] && y >= r.min[1] && y <= r.max[1]) return r.name.split(" (")[0];
+  return x < 0 || y < 0 ? "Outside" : "Museum of Flavor";
+}
+let lastRoom = "", lastNear = "";
+
+// ---------- exhibit list ----------
+const list = document.getElementById("list");
+const byRoom = {};
+for (const e of data.exhibits) (byRoom[e.room] ||= []).push(e);
+const ORDER = ["Entry", "Sweet", "Sour", "Salty", "Bitter", "Umami", "Spicy", "Sweet Room 2", "Philly", "Cool", "Retail"];
+for (const r of ORDER) {
+  if (!byRoom[r]) continue;
+  const h = document.createElement("h4"); h.textContent = r; list.appendChild(h);
+  for (const e of byRoom[r]) {
+    const d = document.createElement("div"); d.className = "item"; d.textContent = e.name;
+    d.onclick = () => { jumpTo(e); list.style.display = "none"; };
+    list.appendChild(d);
+  }
+}
+document.getElementById("streetBtn").onclick = () => { stopTour(); pos.x = -11.0; pos.y = -14.0; yaw = -0.75; pitch = 0.16; };
+document.getElementById("listBtn").onclick = () => { list.style.display = list.style.display === "block" ? "none" : "block"; if (document.pointerLockElement) document.exitPointerLock(); };
+function jumpTo(e) {
+  stopTour();
+  const ps = data.photo_spots.find(s => s.id === e.id);
+  if (ps) { pos.x = ps.pos[0]; pos.y = ps.pos[1]; yaw = Math.atan2(-(e.pos[0] - pos.x), e.pos[1] - pos.y); pitch = -0.04; return; }
+  const cx = (e.min[0] + e.max[0]) / 2, cy = (e.min[1] + e.max[1]) / 2;
+  const rad = Math.max(e.max[0] - e.min[0], e.max[1] - e.min[1]) / 2 + 2.2;
+  // try standing points around it, pick the first one that is inside a room and not pushed far by collision
+  let best = null;
+  for (let k = 0; k < 16; k++) {
+    const a = -Math.PI / 2 + k * Math.PI / 8 * (k % 2 ? 1 : -1);
+    const p = { x: cx + Math.cos(a) * rad, y: cy + Math.sin(a) * rad };
+    const q = { ...p }; collide(q);
+    const err = Math.hypot(q.x - p.x, q.y - p.y);
+    if (roomAt(q.x, q.y) !== "Museum of Flavor" && roomAt(q.x, q.y) !== "Outside" && (!best || err < best.err)) best = { ...q, err };
+    if (best && best.err < 0.05) break;
+  }
+  if (best) { pos.x = best.x; pos.y = best.y; }
+  yaw = Math.atan2(-(cx - pos.x), cy - pos.y); pitch = -0.08;
+}
+
+// ---------- guided tour ----------
+const R = data.route, segL = [], cum = [0];
+for (let i = 0; i < R.length - 1; i++) { segL.push(Math.hypot(R[i + 1][0] - R[i][0], R[i + 1][1] - R[i][1])); cum.push(cum[i] + segL[i]); }
+const tourLen = cum[cum.length - 1];
+const exById = Object.fromEntries(data.exhibits.map(e => [e.id, e]));
+const stopAt = [];   // [distance along route, exhibit]
+for (const sp of data.photo_spots) {
+  for (let i = 0; i < R.length; i++) if (Math.hypot(R[i][0] - sp.pos[0], R[i][1] - sp.pos[1]) < 0.15) { stopAt.push([cum[i], exById[sp.id]]); break; }
+}
+stopAt.sort((a, b) => a[0] - b[0]);
+function routePoint(d) {
+  d = Math.max(0, Math.min(tourLen, d)); let i = 0;
+  while (i < segL.length - 1 && cum[i + 1] < d) i++;
+  const t = segL[i] ? (d - cum[i]) / segL[i] : 0;
+  return [R[i][0] + (R[i + 1][0] - R[i][0]) * t, R[i][1] + (R[i + 1][1] - R[i][1]) * t];
+}
+let tour = false, tourT = 0, tourD = 0, pauseUntil = 0, nextStop = 0, lookTarget = null;
+const tourBtn = document.getElementById("tourBtn");
+tourBtn.onclick = () => { tour ? stopTour() : startTour(); };
+function startTour() { tour = true; tourT = 0; tourD = 0; nextStop = 0; pauseUntil = 0; tourBtn.textContent = "■ Stop tour"; if (document.pointerLockElement) document.exitPointerLock(); document.getElementById("paused").style.display = "none"; }
+function stopTour() { if (!tour) return; tour = false; tourBtn.textContent = "▶ Guided tour"; }
+
+// ---------- minimap ----------
+const map = document.getElementById("map"), mx = map.getContext("2d");
+const MW = map.width, MH = map.height, pad = 8;
+const sc = Math.min((MW - 2 * pad) / data.building.width, (MH - 2 * pad) / data.building.depth);
+const M = (x, y) => [pad + x * sc, MH - pad - y * sc];
+const ROOMCOL = { Entry: "#F3E6D0", Retail: "#F2E3CC", Sweet: "#F6B8D2", Sour: "#F2C94C", Salty: "#9FD6CF", Bitter: "#8A5A34", Umami: "#3F4A30", Spicy: "#C8231C", "Sweet Room 2": "#EDB0DD", Philly: "#3E6FB0", Cool: "#BFE6F2", "Back of House": "#9a9a9a" };
+const base = document.createElement("canvas"); base.width = MW; base.height = MH; const bx = base.getContext("2d");
+bx.fillStyle = "#FFF4EA"; bx.fillRect(0, 0, MW, MH);
+for (const r of data.rooms) { const [a, b] = M(r.min[0], r.max[1]); bx.fillStyle = ROOMCOL[r.name.split(" (")[0]] || "#ddd"; bx.fillRect(a, b, (r.max[0] - r.min[0]) * sc, (r.max[1] - r.min[1]) * sc); }
+bx.strokeStyle = "#2B1B17"; bx.lineWidth = 1.6; bx.lineCap = "round";
+for (const [x1, y1, x2, y2] of data.walls) { bx.beginPath(); bx.moveTo(...M(x1, y1)); bx.lineTo(...M(x2, y2)); bx.stroke(); }
+for (const e of data.exhibits) { const [a, b] = M(e.pos[0], e.pos[1]); bx.fillStyle = "rgba(43,27,23,.55)"; bx.beginPath(); bx.arc(a, b, 2, 0, 7); bx.fill(); }
+bx.setLineDash([4, 4]); bx.strokeStyle = "rgba(229,65,45,.7)"; bx.lineWidth = 1.4; bx.beginPath();
+data.route.forEach(([x, y], i) => { const [a, b] = M(x, y); i ? bx.lineTo(a, b) : bx.moveTo(a, b); }); bx.stroke(); bx.setLineDash([]);
+for (const sp of data.photo_spots) { const [a, b] = M(sp.pos[0], sp.pos[1]); bx.fillStyle = "#E5412D"; bx.beginPath(); bx.arc(a, b, 2.6, 0, 7); bx.fill(); }
+function drawMap() {
+  mx.drawImage(base, 0, 0);
+  const [a, b] = M(pos.x, pos.y);
+  mx.save(); mx.translate(a, b); mx.rotate(-yaw);
+  mx.fillStyle = "rgba(229,65,45,.25)"; mx.beginPath(); mx.moveTo(0, 0); mx.arc(0, 0, 22, -Math.PI / 2 - 0.6, -Math.PI / 2 + 0.6); mx.fill();
+  mx.fillStyle = "#E5412D"; mx.strokeStyle = "#fff"; mx.lineWidth = 2; mx.beginPath(); mx.moveTo(0, -8); mx.lineTo(6, 6); mx.lineTo(-6, 6); mx.closePath(); mx.fill(); mx.stroke();
+  mx.restore();
+}
+map.addEventListener("click", e => {
+  const r = map.getBoundingClientRect(), x = (e.clientX - r.left) * (MW / r.width), y = (e.clientY - r.top) * (MH / r.height);
+  const p = { x: (x - pad) / sc, y: (MH - pad - y) / sc }; collide(p); stopTour(); pos.x = p.x; pos.y = p.y;
+});
+function fitMap() { const w = innerWidth < 700 ? 190 : 300; map.style.width = w + "px"; map.style.height = (w * MH / MW) + "px"; }
+fitMap();
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+let bob = 0;
+function frame() {
+  const dt = Math.min(0.05, clock.getDelta());
+  if (tour) {
+    const now = performance.now();
+    let want;
+    if (now < pauseUntil && lookTarget) {
+      want = Math.atan2(-(lookTarget.pos[0] - pos.x), lookTarget.pos[1] - pos.y);
+    } else {
+      tourD += dt * 3.0;
+      if (nextStop < stopAt.length && tourD >= stopAt[nextStop][0]) {
+        tourD = stopAt[nextStop][0]; lookTarget = stopAt[nextStop][1]; pauseUntil = now + 3200; nextStop++;
+      }
+      if (tourD >= tourLen) { stopTour(); }
+      const [px, py] = routePoint(tourD), [qx, qy] = routePoint(tourD + 1.2);
+      pos.x = px; pos.y = py;
+      want = Math.atan2(-(qx - px), qy - py);
+    }
+    let d = want - yaw; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+    yaw += d * Math.min(1, dt * 2.4); pitch += (-0.04 - pitch) * Math.min(1, dt * 2);
+  } else if (started) {
+    let f = 0, s = 0;
+    if (keys.KeyW || keys.ArrowUp) f += 1; if (keys.KeyS || keys.ArrowDown) f -= 1;
+    if (keys.KeyD || keys.ArrowRight) s += 1; if (keys.KeyA || keys.ArrowLeft) s -= 1;
+    f -= jv.y; s += jv.x;
+    if (!locked && !isTouch) { if (keys.ArrowLeft) { yaw += dt * 1.8; s += 1; } if (keys.ArrowRight) { yaw -= dt * 1.8; s -= 1; } }
+    const sp = (keys.ShiftLeft || keys.ShiftRight ? 11 : 6.6) * dt;
+    const l = Math.hypot(f, s); if (l > 1) { f /= l; s /= l; }
+    // yaw 0 = facing +y.  forward vector = (-sin yaw, cos yaw)
+    const NS = Math.max(1, Math.ceil(sp / 0.06));
+    for (let st = 0; st < NS; st++) {
+    const dx = (-Math.sin(yaw) * f + Math.cos(yaw) * s) * sp / NS, dy = (Math.cos(yaw) * f + Math.sin(yaw) * s) * sp / NS;
+    if (!blockedAt(pos.x + dx, pos.y + dy)) { pos.x += dx; pos.y += dy; }
+    else {   // slide: try the move turned a little either way, then each axis
+      let moved = false;
+      for (const a of [0.35, -0.35, 0.7, -0.7, 1.05, -1.05]) {
+        const c = Math.cos(a), sn = Math.sin(a), k = Math.cos(a);
+        const ex = (dx * c - dy * sn) * k, ey = (dx * sn + dy * c) * k;
+        if (!blockedAt(pos.x + ex, pos.y + ey)) { pos.x += ex; pos.y += ey; moved = true; break; }
+      }
+      if (!moved) { if (!blockedAt(pos.x + dx, pos.y)) pos.x += dx; else if (!blockedAt(pos.x, pos.y + dy)) pos.y += dy; }
+    }
+    collide(pos); }
+    if (l > 0.1) bob += dt * 9;
+  }
+  collide(pos);
+  if ((spotTick++ % 15) === 0) updateSpots();
+  camera.position.set(pos.x, EYE + Math.sin(bob) * 0.025, -pos.y);
+  camera.rotation.set(pitch, yaw, 0);
+  // HUD
+  const rn = roomAt(pos.x, pos.y);
+  if (rn !== lastRoom) { roomEl.textContent = rn; lastRoom = rn; }
+  let best = null, bd = 4.2;
+  for (const e of data.exhibits) {
+    const cx = Math.max(e.min[0], Math.min(e.max[0], pos.x)), cy = Math.max(e.min[1], Math.min(e.max[1], pos.y));
+    const d = Math.hypot(pos.x - cx, pos.y - cy);
+    const ex = (e.min[0] + e.max[0]) / 2 - pos.x, ey = (e.min[1] + e.max[1]) / 2 - pos.y, el = Math.hypot(ex, ey) || 1;
+    const facing = (ex * -Math.sin(yaw) + ey * Math.cos(yaw)) / el;     // only what you are looking at, in this room
+    if (d < bd && (facing > 0.55 || d < 0.6) && roomAt((e.min[0] + e.max[0]) / 2, (e.min[1] + e.max[1]) / 2) === rn) { bd = d; best = e; }
+  }
+  const nn = best ? best.name : "";
+  if (nn !== lastNear) { nearEl.innerHTML = best ? `Now viewing <b>${best.name}</b>` : ""; nearEl.style.opacity = best ? 1 : 0; lastNear = nn; }
+  drawMap();
+  animate(clock.elapsedTime);
+  composer.render();
+  requestAnimationFrame(frame);
+}
+window.__mof = { pos, scene, camera, THREE, setView(x,y,a,pt){ pos.x=x; pos.y=y; yaw=a; pitch=pt||0; } };
+frame();
+addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); fitMap(); });
+</script>
+</body>
+</html>
