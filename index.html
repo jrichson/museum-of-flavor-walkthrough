@@ -130,7 +130,7 @@ for (const r of data.rooms) {
 }
 const prog = document.querySelector("#prog i");
 const res = await fetch("museum.glb");
-const total = +res.headers.get("content-length") || 21815676;
+const total = +res.headers.get("content-length") || 21107004;
 const reader = res.body.getReader(); const chunks = []; let got = 0;
 for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; prog.style.width = Math.min(100, got / total * 100) + "%"; }
 const buf = await new Blob(chunks).arrayBuffer();
