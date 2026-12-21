@@ -4,9 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <meta property="og:title" content="Museum of Flavor | Virtual Walkthrough">
-<meta property="og:description" content="Walk every flavor room of the Museum of Flavor in 3D.">
-<meta property="og:image" content="https://jrichson.github.io/museum-of-flavor-walkthrough/preview.jpg">
-<meta property="og:url" content="https://jrichson.github.io/museum-of-flavor-walkthrough/">
+<meta property="og:description" content="Walk the Museum of Flavor at 325 Chestnut St in 3D, to scale.">
+<meta property="og:image" content="preview.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <title>Museum of Flavor | Virtual Walkthrough</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/poppins@5.0.8/400.css">
@@ -22,6 +21,7 @@
   #room .v { font-size:22px; font-weight:700; line-height:1.15; }
   #near { left:50%; bottom:26px; transform:translateX(-50%); background:var(--ink); color:var(--cream); padding:9px 18px; border-radius:999px; font-size:15px; opacity:0; transition:opacity .25s; white-space:nowrap; }
   #near b { color:#FFD27A; }
+  @media (max-width: 700px) { #map { width:72px !important; height:auto !important; right:10px !important; bottom:10px !important; border-radius:10px !important; } }
   #map { right:16px; bottom:16px; pointer-events:auto; border-radius:14px; box-shadow:0 6px 20px rgba(0,0,0,.35); background:var(--cream); cursor:crosshair; }
   #bar { top:16px; right:16px; display:flex; gap:8px; pointer-events:auto; }
   button { font:700 14px Poppins,system-ui,sans-serif; border:0; border-radius:999px; padding:10px 16px; cursor:pointer; background:var(--cream); color:var(--ink); box-shadow:0 6px 20px rgba(0,0,0,.25); }
@@ -30,7 +30,7 @@
   #list h4 { margin:10px 16px 4px; font-size:11px; letter-spacing:.12em; text-transform:uppercase; opacity:.55; }
   #list div.item { padding:7px 16px; font-size:14px; cursor:pointer; }
   #list div.item:hover { background:#F7D9E6; }
-  #start { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center; background:linear-gradient(rgba(110,20,60,.55),rgba(110,20,60,.75)),url(bg.jpg) center/cover, #8E1F4F; color:#fff; text-align:center; }
+  #start { position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center; background:linear-gradient(rgba(110,20,60,.55),rgba(110,20,60,.75)),url(preview.jpg) center/cover, #8E1F4F; color:#fff; text-align:center; }
   #start .card { max-width:520px; padding:32px; }
   #start h1 { font-size:46px; line-height:1; margin:0 0 6px; }
   #start h1 small { display:block; font-size:20px; font-weight:400; opacity:.9; margin-bottom:6px; }
@@ -66,7 +66,7 @@
 <div id="paused">Click to keep walking</div>
 <div id="start"><div class="card">
   <h1><small>Welcome to the</small>Museum of Flavor</h1>
-  <p>A walkable concept model of the Philadelphia museum, built from the DI + LOL workshop floor plan and exhibit concepts. Follow the red arrows on the floor, and stand on the red camera circles for the best photos.</p>
+  <p>A to-scale walkthrough of the museum in its real space at 325 Chestnut St (Suite 1-D1, 7,389 sf), with exhibits from the DI + LOL workshop. Follow the red arrows on the floor, and stand on the red camera circles for the best photos.</p>
   <div id="prog"><i></i></div>
   <button id="go">Loading…</button>
   <div class="keys" id="keys"></div>
@@ -130,7 +130,7 @@ for (const r of data.rooms) {
 }
 const prog = document.querySelector("#prog i");
 const res = await fetch("museum.glb");
-const total = +res.headers.get("content-length") || 32997100;
+const total = +res.headers.get("content-length") || 25343596;
 const reader = res.body.getReader(); const chunks = []; let got = 0;
 for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; prog.style.width = Math.min(100, got / total * 100) + "%"; }
 const buf = await new Blob(chunks).arrayBuffer();
@@ -275,7 +275,7 @@ function collide(p) {               // p: {x,y} plan coords, pushes out of walls
       }
     }
   }
-  const W = data.building.width, D = data.building.depth;
+  const W = data.building.site_width || data.building.width, D = data.building.depth;
   p.x = Math.max(-17, Math.min(W + 2, p.x)); p.y = Math.max(-17, Math.min(D - 0.4, p.y));
 }
 
@@ -387,7 +387,9 @@ function startTour() { tour = true; tourT = 0; tourD = 0; nextStop = 0; pauseUnt
 function stopTour() { if (!tour) return; tour = false; tourBtn.textContent = "▶ Guided tour"; }
 
 // ---------- minimap ----------
-const map = document.getElementById("map"), mx = map.getContext("2d");
+const map = document.getElementById("map");
+if (data.building.depth > data.building.width * 1.2) { map.width = 96; map.height = 174; }
+const mx = map.getContext("2d");
 const MW = map.width, MH = map.height, pad = 8;
 const sc = Math.min((MW - 2 * pad) / data.building.width, (MH - 2 * pad) / data.building.depth);
 const M = (x, y) => [pad + x * sc, MH - pad - y * sc];
@@ -401,6 +403,9 @@ for (const e of data.exhibits) { const [a, b] = M(e.pos[0], e.pos[1]); bx.fillSt
 bx.setLineDash([4, 4]); bx.strokeStyle = "rgba(229,65,45,.7)"; bx.lineWidth = 1.4; bx.beginPath();
 data.route.forEach(([x, y], i) => { const [a, b] = M(x, y); i ? bx.lineTo(a, b) : bx.moveTo(a, b); }); bx.stroke(); bx.setLineDash([]);
 for (const sp of data.photo_spots) { const [a, b] = M(sp.pos[0], sp.pos[1]); bx.fillStyle = "#E5412D"; bx.beginPath(); bx.arc(a, b, 2.6, 0, 7); bx.fill(); }
+for (const [x, y, dir, col, lab] of [[9.3, 7.4, 1, "#1E9E5A", "IN"], [5.1, 5.82, -1, "#E5412D", "OUT"]]) {   // museum entrance / exit
+  const [a, b] = M(x, y); bx.fillStyle = col; bx.beginPath(); bx.moveTo(a, b - dir * 7); bx.lineTo(a + 5, b + dir * 1); bx.lineTo(a - 5, b + dir * 1); bx.closePath(); bx.fill();
+  bx.font = "bold 9px sans-serif"; bx.textAlign = "center"; bx.fillText(lab, a, b + (dir > 0 ? 11 : -9)); }
 function drawMap() {
   mx.drawImage(base, 0, 0);
   const [a, b] = M(pos.x, pos.y);
