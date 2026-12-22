@@ -50,8 +50,7 @@
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
   "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
   "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
-  "postprocessing": "https://cdn.jsdelivr.net/npm/postprocessing@6.36.4/build/index.js",
-  "n8ao": "https://cdn.jsdelivr.net/npm/n8ao@1.10.1/dist/N8AO.js"
+  "postprocessing": "https://cdn.jsdelivr.net/npm/postprocessing@6.36.4/build/index.js"
 } }
 </script>
 </head>
@@ -76,11 +75,10 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
-import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
-import { N8AOPass } from "n8ao";
 
 const isTouch = matchMedia("(pointer: coarse)").matches;
 document.getElementById("keys").innerHTML = isTouch
@@ -93,61 +91,155 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 renderer.setPixelRatio(Math.min(devicePixelRatio, isTouch ? 1.5 : 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.NeutralToneMapping;
-renderer.toneMappingExposure = 1.0;
+renderer.toneMappingExposure = 1.05;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xcfe0ee);
 scene.fog = new THREE.Fog(0xcfe0ee, 40, 90);
 const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 200);
 camera.rotation.order = "YXZ";
 const EYE = 1.6;
-// soft image-based light so surfaces pick up gentle reflections and shading
-const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.95;
-scene.add(new THREE.HemisphereLight(0xfff6ee, 0x8a7a80, 0.35));
-const sunL = new THREE.DirectionalLight(0xfff1dd, 1.6); sunL.position.set(30, 40, 25); scene.add(sunL);
-// post: ambient occlusion (contact shadows in corners and under objects) + glow on neon and lights
-const composer = new EffectComposer(renderer);
-const ao = new N8AOPass(scene, camera, innerWidth, innerHeight);
-Object.assign(ao.configuration, { aoRadius: 1.2, distanceFalloff: 0.8, intensity: 2.2, renderMode: +(new URLSearchParams(location.search).get('aomode') || 0), aoSamples: isTouch ? 8 : 16, denoiseSamples: isTouch ? 4 : 8, halfRes: isTouch, gammaCorrection: false, color: new THREE.Color(0x1a0f14) });
-if (new URLSearchParams(location.search).get('ao') !== '0') composer.addPass(ao); else composer.addPass(new (await import('three/addons/postprocessing/RenderPass.js')).RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.22, 0.4, 5.0);
+// all light is baked: every surface carries real bounced light, reflections come from each room itself
 const Q = new URLSearchParams(location.search);
-if (Q.get('bloom') !== '0') composer.addPass(bloom);
+const pmrem = new THREE.PMREMGenerator(renderer);
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio(), { type: THREE.HalfFloatType, samples: 4 }));
+composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.2, 0.55, 1.15);
+if (Q.get("bloom") !== "0") composer.addPass(bloom);
 composer.addPass(new OutputPass());
+// sky with soft cloud, used for the street and for daylight reflections in the glass
+const sky = new THREE.Mesh(new THREE.SphereGeometry(180, 48, 24), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false,
+  vertexShader: "varying vec3 d; void main(){ d = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }",
+  fragmentShader: `varying vec3 d; float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5); }
+  float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
+  void main(){ vec3 q = normalize(d); float e = max(q.y, 0.); vec3 c = mix(vec3(.80,.87,.93), vec3(.20,.42,.78), pow(e, .55));
+  vec2 p = q.xz / (e + .18) * 1.3; float f = 0., a = .5; for (int i = 0; i < 5; i++) { f += a * n(p); p = p * 2.03 + 7.1; a *= .5; }
+  c = mix(c, vec3(1.0), smoothstep(.5, .82, f) * smoothstep(.02, .25, e) * .85); gl_FragColor = vec4(c * 1.05, 1.); }` }));
+sky.renderOrder = -10; scene.add(sky);
 
 // ---------- load data + model ----------
 const B2T = (x, y) => new THREE.Vector3(x, 0, -y);      // Blender plan (x,y) -> three (x, -z)
 const data = await (await fetch("museum.json")).json();
-for (const r of data.rooms) {
-  if (r.name === "Back of House") continue;
-  const cx = (r.min[0] + r.max[0]) / 2, cy = (r.min[1] + r.max[1]) / 2;
-  const area = (r.max[0] - r.min[0]) * (r.max[1] - r.min[1]);
-  const pl = new THREE.PointLight(0xfff3e6, Math.min(40, area * 0.25), 18, 2.0);
-  pl.position.copy(B2T(cx, cy)).setY(4.1); scene.add(pl);
-}
 const prog = document.querySelector("#prog i");
-const res = await fetch("museum.glb");
-const total = +res.headers.get("content-length") || 20833476;
+const FILES = { glb: "museum.glb", lmI: "lm_i.webp", lmX: "lm_x.webp", hi: "hires.zip" };
+const bitmap = async (u, w) => createImageBitmap(await (await fetch(u)).blob(), { imageOrientation: "none", premultiplyAlpha: "none", colorSpaceConversion: "none", ...(w ? { resizeWidth: w, resizeHeight: w, resizeQuality: "high" } : {}) });
+const lightJob = Promise.all([bitmap(FILES.lmI, isTouch ? 2048 : 0), bitmap(FILES.lmX, isTouch ? 1024 : 0)]);
+const res = await fetch(FILES.glb);
+const total = +res.headers.get("content-length") || 26761492;
 const reader = res.body.getReader(); const chunks = []; let got = 0;
 for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; prog.style.width = Math.min(100, got / total * 100) + "%"; }
 const buf = await new Blob(chunks).arrayBuffer();
 const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
 const gltf = await new Promise((ok, bad) => loader.parse(buf, "", ok, bad));
+
+// ---------- baked light + surfaces ----------
+const LMR = 36.0 / 1.0, PI = Math.PI;                 // files hold sqrt(light / 6)
+const lmTex = (await lightJob).map(b => { const t = new THREE.Texture(b); t.flipY = false; t.channel = 1; t.colorSpace = THREE.NoColorSpace; t.anisotropy = 4; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.needsUpdate = true; return t; });
+// one tileable relief map gives paint, felt, wood, stone and lacquer their own grain
+const relief = (() => {
+  const N = 256, g = new Float32Array(N * N), rnd = (s => () => (s = Math.imul(s ^ s >>> 15, 2246822519) + 0x9e3779b9 | 0, (s >>> 0) / 4294967296))(7);
+  for (let o = 0, c = 8, a = 1; o < 5; o++, c *= 2, a *= 0.62) { const v = Array.from({ length: c * c }, rnd), S = N / c;
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { let u = x / S, w = y / S, i = u | 0, j = w | 0; u -= i; w -= j; u = u * u * (3 - 2 * u); w = w * w * (3 - 2 * w); const i1 = (i + 1) % c, j1 = (j + 1) % c;
+      g[y * N + x] += a * ((v[j * c + i] * (1 - u) + v[j * c + i1] * u) * (1 - w) + (v[j1 * c + i] * (1 - u) + v[j1 * c + i1] * u) * w); } }
+  const d = new Uint8Array(N * N * 4), q = (x, y) => g[((y + N) % N) * N + (x + N) % N];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const k = (y * N + x) * 4; d[k] = 128 + Math.max(-127, Math.min(127, (q(x + 1, y) - q(x - 1, y)) * 420)); d[k + 1] = 128 + Math.max(-127, Math.min(127, (q(x, y + 1) - q(x, y - 1)) * 420)); d[k + 2] = Math.max(0, Math.min(255, (q(x, y) - 0.6) * 170)); d[k + 3] = 255; }
+  const t = new THREE.DataTexture(d, N, N); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true; return t;
+})();
+const GRAIN = n => /velvet|felt|baffle|curtain|rug|runner/i.test(n) ? [7, 0.55, 1] : /cotton/i.test(n) ? [5, 0.3, 1] : /wood|oak|walnut|crate|log/i.test(n) ? [3, 0.3, 6] : /stone|rock|coal|salt|concrete|charcoal|charred|moss|soil/i.test(n) ? [2.2, 0.32, 1]
+  : /wallpaper|paint|column|wall core|soffit|backer|board|frame plum|shop plum|ceiling|kraft|header|panel/i.test(n) ? [5, 0.16, 1] : /lacquer|gloss|solid surface|lab top|pink gloss/i.test(n) ? [0.9, 0.03, 1] : /steel|stainless|duct|frame/i.test(n) ? [1.2, 0.035, 14] : /^MoF Floor/i.test(n) ? [0.7, 0.02, 1] : null;
+const roomBox = {}; const RB = (k, ...b) => roomBox[k] = b;
+for (const r of data.rooms) { if (r.name === "Back of House") continue; const k = r.name === "Entry (shop)" ? null : r.name.includes("pre-show") ? "Preshow" : r.name.includes("hall") ? "Hall" : r.name; if (k) RB(k, r.min[0], r.min[1], r.max[0], k === "Entry" ? 7.4 : r.max[1]); }
+const PROBE = {}; for (const k in roomBox) { const [a, b, c, d] = roomBox[k]; PROBE[k] = { env: null, mn: new THREE.Vector3(a, 0, -d), mx: new THREE.Vector3(c, 4.6, -b), at: new THREE.Vector3((a + c) / 2, 1.9, -(b + d) / 2), mats: [] }; }
+PROBE.Out = { env: null, at: new THREE.Vector3(-3.6, 2.2, 3.6), mn: new THREE.Vector3(-1e4, -1e4, -1e4), mx: new THREE.Vector3(1e4, 1e4, 1e4), mats: [] };
+const HEADS = {"Entry": [[4.72, 4.02, -1.2], [12.87, 4.02, -6.2], [11.24, 4.02, -1.2], [6.35, 4.02, -6.2], [7.98, 4.02, -1.2], [9.61, 4.02, -6.2]], "Preshow": [[7.75, 4.02, -8.6], [12.84, 4.02, -10.81], [9.45, 4.02, -10.81], [11.14, 4.02, -8.6], [9.45, 4.02, -8.6], [7.75, 4.02, -10.81]], "Sweet": [[1.2, 4.02, -6.88], [5.4, 4.02, -12.94], [1.2, 4.02, -11.43], [5.4, 4.02, -8.39], [1.2, 4.02, -8.39], [1.2, 4.02, -9.91]], "Sour": [[1.2, 4.02, -15.06], [5.4, 4.02, -21.14], [1.2, 4.02, -19.62], [5.4, 4.02, -16.58], [5.4, 4.02, -18.1], [1.2, 4.02, -18.1]], "Salty": [[1.2, 4.02, -23.26], [5.4, 4.02, -29.36], [1.2, 4.02, -27.83], [5.4, 4.02, -24.79], [1.2, 4.02, -24.79], [1.2, 4.02, -29.36]], "Umami": [[1.2, 4.02, -31.56], [5.4, 4.02, -40.01], [1.2, 4.02, -36.63], [5.4, 4.02, -33.25], [1.2, 4.02, -40.01], [5.4, 4.02, -36.63]], "Spicy": [[7.86, 4.02, -37.59], [11.69, 4.02, -39.95], [11.69, 4.02, -37.59], [7.86, 4.02, -39.95], [9.78, 4.02, -37.59], [9.78, 4.02, -39.95]], "Bitter": [[7.75, 4.02, -31.62], [16.2, 4.02, -35.19], [12.81, 4.02, -31.62], [9.44, 4.02, -35.19], [16.2, 4.02, -31.62], [12.81, 4.02, -35.19]], "Cool": [[7.75, 4.02, -25.61], [16.2, 4.02, -29.22], [12.81, 4.02, -25.61], [9.44, 4.02, -29.22], [16.2, 4.02, -25.61], [12.81, 4.02, -29.22]], "Sweet Room 2": [[7.67, 4.02, -21.72], [13.87, 4.02, -23.23], [10.77, 4.02, -23.23], [12.32, 4.02, -21.72], [9.22, 4.02, -23.23], [9.22, 4.02, -21.72]], "Hall": [[7.5, 4.02, -13.1], [8.98, 4.02, -19.45], [8.98, 4.02, -16.27], [7.5, 4.02, -17.86], [7.5, 4.02, -14.69], [7.5, 4.02, -16.27]]}; for (const k in PROBE) PROBE[k].heads = HEADS[k] ? HEADS[k].map(h => new THREE.Vector3(...h)) : null;
+const PR_OF = r => PROBE[r] || PROBE.Out;
+function surface(m, mode, room, grain) {
+  const P = PR_OF(room); P.mats.push(m);
+  m.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, { uMn: { value: P.mn }, uMx: { value: P.mx }, uAt: { value: P.at }, uRel: { value: relief }, uHd: { value: P.heads || Array.from({ length: 6 }, () => new THREE.Vector3(0, -500, 0)) }, uGr: { value: new THREE.Vector3(...(grain || [1, 0, 1])) } });
+    sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vWP; varying vec3 vWN;\n" + (mode === "V" ? "attribute vec4 bake; varying vec3 vBake;" : ""))
+      .replace("#include <project_vertex>", "#include <project_vertex>\n vec4 wp0 = vec4(transformed, 1.);\n#ifdef USE_INSTANCING\n wp0 = instanceMatrix * wp0;\n#endif\n vWP = (modelMatrix * wp0).xyz; vWN = normalize(mat3(modelMatrix) * objectNormal);" + (mode === "V" ? " vBake = bake.rgb;" : ""));
+    let f = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vWP; varying vec3 vWN; uniform vec3 uMn, uMx, uAt, uGr; uniform sampler2D uRel; uniform vec3 uHd[6]; vec3 gBump; float gLit = 1.;\n" + (mode === "V" ? "varying vec3 vBake;\n" : ""));
+    f = f.replace("#include <envmap_physical_pars_fragment>", THREE.ShaderChunk.envmap_physical_pars_fragment.replace("reflectVec = inverseTransformDirection( reflectVec, viewMatrix );",
+      `reflectVec = inverseTransformDirection( reflectVec, viewMatrix );
+       if (uMx.x < 9e3 && all(greaterThan(vWP, uMn - .35)) && all(lessThan(vWP, uMx + .35))) { vec3 a_ = (uMx - vWP) / reflectVec, b_ = (uMn - vWP) / reflectVec, c_ = max(a_, b_); float d_ = max(min(min(c_.x, c_.y), c_.z), 0.05); reflectVec = normalize(vWP + reflectVec * d_ - uAt); }`));
+    f = f.replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+      { vec3 g0 = normalize(vWN) * faceDirection; vec3 wn = inverseTransformDirection(normal, viewMatrix);` + (grain ? `
+        vec3 w_ = pow(abs(g0), vec3(6.)); w_ /= (w_.x + w_.y + w_.z); vec2 st = vec2(1., 1. / uGr.z) * uGr.x; float fade = 1. - smoothstep(4., 11., length(vViewPosition));
+        if (fade > 0.) { vec3 tx = texture2D(uRel, vWP.zy * st).xyz, ty = texture2D(uRel, vWP.xz * st).xyz, tz = texture2D(uRel, vWP.xy * st).xyz;
+        vec3 bp = vec3(0., (tx.y - .5), (tx.x - .5)) * w_.x + vec3((ty.x - .5), 0., (ty.y - .5)) * w_.y + vec3((tz.x - .5), (tz.y - .5), 0.) * w_.z;
+        wn = normalize(wn + bp * uGr.y * 2. * fade); normal = normalize((viewMatrix * vec4(wn, 0.)).xyz); roughnessFactor = clamp(roughnessFactor + (ty.z * w_.y + tx.z * w_.x + tz.z * w_.z - .4) * uGr.y * .5 * fade, .04, 1.); }` : "") + `
+        gBump = wn - g0; }`);
+    f = f.replace("#include <lights_fragment_maps>", `
+      #if defined( RE_IndirectDiffuse )
+      ` + (mode === "L" ? "vec3 bk = texture2D(lightMap, vLightMapUv).rgb; bk = bk * bk * 6.0;" : mode === "V" ? "vec3 bk = vBake * vBake * 6.0;" : "vec3 bk = vec3(.32);") + `
+      bk *= clamp(1. + dot(gBump, vec3(.3, .85, .4)) * 1.5, .45, 1.6);
+      irradiance += bk * PI; gLit = clamp(dot(bk, vec3(.3, .5, .2)) * 2.4, .22, 1.);
+      #endif
+      #if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
+      radiance += min(getIBLRadiance( geometryViewDir, geometryNormal, material.roughness ), vec3(7.)) * max(gLit, max(metalnessFactor * .6, .5));
+      #ifdef USE_CLEARCOAT
+      clearcoatRadiance += min(getIBLRadiance( geometryViewDir, geometryClearcoatNormal, material.clearcoatRoughness ), vec3(9.));
+      #endif
+      #endif`);
+    f = f.replace("#include <opaque_fragment>", `{ vec3 N_ = inverseTransformDirection(normal, viewMatrix), V_ = normalize(cameraPosition - vWP); float a_ = max(roughnessFactor * roughnessFactor, .012), sp_ = 0.;
+        if (roughnessFactor < .62) for (int i = 0; i < 6; i++) { vec3 l_ = uHd[i] - vWP; float d2 = max(dot(l_, l_), .3); l_ /= sqrt(d2); vec3 h_ = normalize(l_ + V_); float nh = max(dot(N_, h_), 0.), q_ = nh * nh * (a_ * a_ - 1.) + 1.; sp_ += min(a_ * a_ / (3.14 * q_ * q_), 260.) * max(dot(N_, l_), 0.) / d2; }
+        outgoingLight += min(material.specularColor * sp_ * 2.6 * gLit, vec3(2.4)) * vec3(1., .94, .86); }\n` + "if (any(isnan(outgoingLight)) || any(isinf(outgoingLight))) outgoingLight = diffuseColor.rgb * .4;\noutgoingLight = min(outgoingLight, vec3(6.));\n#include <opaque_fragment>");
+    if (mode === "G") f = f.replace("#include <opaque_fragment>", "diffuseColor.a = clamp(diffuseColor.a + dot(reflectedLight.indirectSpecular, vec3(.33)) * .9, 0., .92);\n#include <opaque_fragment>");
+    sh.fragmentShader = f;
+  };
+  m.customProgramCacheKey = () => mode + (grain ? "g" : "") + (m.isMeshPhysicalMaterial ? "p" : "");
+  return m;
+}
+const SURF = new Map(); const FLAMES = [];
+const nm = o => (o.userData.name || o.name || "").replace(/_/g, " ");
+const flameMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { t: { value: 0 } },
+  vertexShader: `varying vec2 q; varying float s; void main(){ q = vec2(uv.x, 1. - uv.y); vec4 c = modelMatrix * vec4(0., 0., 0., 1.); s = c.x * 7. + c.z * 3.; float W = 1.55 * length(modelMatrix[1].xyz);
+    vec3 r = normalize(vec3(viewMatrix[0][0], 0., viewMatrix[2][0])); vec4 w = modelMatrix * vec4(position, 1.); float hw = length((modelMatrix * vec4(position.x, 0., position.z, 0.)).xz) * sign(q.x - .5); w.xz = c.xz + r.xz * hw; gl_Position = projectionMatrix * viewMatrix * w; }`,
+  fragmentShader: `varying vec2 q; varying float s; uniform float t; float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5); }
+    float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
+    void main(){ float y = q.y; vec2 p = vec2(q.x * 3.4 + s, y * 3.2 - t * 2.3); float a = n(p) * .55 + n(p * 2.1 + 3.) * .3 + n(p * 4.3 - vec2(0., t * 1.7)) * .15;
+      float x = (q.x - .5) * 2. + (a - .5) * 1.25 * y; float w = .74 * pow(1. - y, .62) * smoothstep(-.06, .14, y); float d = 1. - abs(x) / max(w, .001); d *= smoothstep(.12, .62, a + (1. - y) * .62);
+      float I = clamp(d * 1.5, 0., 1.); vec3 c = mix(vec3(1.4, .14, .01), vec3(2.6, 1.05, .16), smoothstep(.12, .6, I)); c = mix(c, vec3(3., 2.3, 1.1), smoothstep(.62, 1., I) * (1. - y)); gl_FragColor = vec4(c * I, I); }` });
+// spun sugar: soft, streaky, see-through at the edges
+const sugar = (a, b, op, sp) => new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { t: flameMat.uniforms.t, A: { value: new THREE.Color(a) }, B: { value: new THREE.Color(b) }, op: { value: op }, sp: { value: sp } },
+  vertexShader: "varying vec3 p, n, v; void main(){ p = (modelMatrix * vec4(position, 1.)).xyz; n = normalize(mat3(modelMatrix) * normal); v = cameraPosition - p; gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.); }",
+  fragmentShader: `varying vec3 p, n, v; uniform float t, op, sp; uniform vec3 A, B; float h(vec3 q){ return fract(sin(dot(q, vec3(127.1, 311.7, 74.7))) * 43758.5); }
+  float N(vec3 q){ vec3 i = floor(q), f = fract(q); f = f*f*(3.-2.*f); return mix(mix(mix(h(i), h(i+vec3(1,0,0)), f.x), mix(h(i+vec3(0,1,0)), h(i+vec3(1,1,0)), f.x), f.y), mix(mix(h(i+vec3(0,0,1)), h(i+vec3(1,0,1)), f.x), mix(h(i+vec3(0,1,1)), h(i+vec3(1,1,1)), f.x), f.y), f.z); }
+  void main(){ vec2 c = p.xz - vec2(4.75, -9.9); float a = atan(c.y, c.x), r = length(c); float w = a + p.y * 1.5 - t * sp; vec3 q = vec3(cos(w) * r * 2.6, p.y * 1.6 + w * .55, sin(w) * r * 2.6);
+  float f = N(q) * .5 + N(q * vec3(2.2, 5., 2.2) + 4.) * .3 + N(q * vec3(5., 15., 5.) + 9.) * .2; float e = pow(abs(dot(normalize(n), normalize(v))), 1.4);
+  vec3 col = mix(A, B, smoothstep(.3, .72, f)) * (.8 + .34 * f); gl_FragColor = vec4(col, op * smoothstep(0., .75, e) * smoothstep(.12, .5, f)); }` });
+const sugarC = sugar(0xf0509f, 0xffb9dc, 0.96, 0.9), sugarP = sugar(0xf566ad, 0xffcbe5, 0.85, 1.2), sugarB = sugar(0x7cc6ff, 0xe2f4ff, 0.7, 1.2);
+gltf.scene.updateMatrixWorld(true);
 gltf.scene.traverse(o => {
   if (!o.isMesh) return;
-  const m = o.material;
-  if (/gummy/i.test(m.name) && !/backdrop/i.test(m.name) && !m.map) {            // glossy jelly candy
-    const g = new THREE.MeshPhysicalMaterial({ color: m.color, roughness: 0.08, clearcoat: 1, clearcoatRoughness: 0.05, transparent: true, opacity: 0.9,
-      emissive: m.color.clone().multiplyScalar(0.25), sheen: 0.5, sheenColor: new THREE.Color(0xffc0d0) });
-    o.material = g;
-  } else if (m.transmission > 0 || /glass/i.test(m.name) || /glass/i.test(o.name)) {
-    m.transmission = 0; m.transparent = true; m.opacity = /ice/i.test(m.name) ? 0.75 : /cube/i.test(m.name) ? 0.55 : 0.16; m.depthWrite = false; m.roughness = 0.05;
+  let owner = o; while (owner && owner.userData.room === undefined) owner = owner.parent;
+  const room = owner ? owner.userData.room : "Out", on = owner ? nm(owner) : nm(o), src = o.material, g = o.geometry;
+  if (/Flame Sprite/i.test(src.name)) { o.material = flameMat; o.renderOrder = 5; o.frustumCulled = false; return; }
+  if (/^cyclone|^wisp/.test(on)) { o.material = on.startsWith('cyclone') ? sugarC : /blue/i.test(src.name) ? sugarB : sugarP; o.renderOrder = 3; return; }
+  if (g.attributes.color) { g.setAttribute("bake", g.attributes.color); g.deleteAttribute("color"); }
+  const jelly = /gummy/i.test(src.name) && !/backdrop/i.test(src.name) && !src.map;
+  const clear = !jelly && (on.startsWith("GL~") || src.transmission > 0 || (/glass/i.test(src.name) && !/dark|podium|tower|neighbor/i.test(src.name)));
+  const mode = clear ? "G" : on.startsWith("LM") && g.attributes.uv1 ? "L" : g.attributes.bake ? "V" : "N", atlas = on.startsWith("LMX") ? 1 : 0;
+  const key = (/^model/.test(on) ? on.slice(0, 12) : '') + src.uuid + mode + atlas + room; let m = SURF.get(key);
+  if (!m) {
+    if (jelly) m = new THREE.MeshPhysicalMaterial({ name: src.name, color: src.color, roughness: 0.1, clearcoat: 1, clearcoatRoughness: 0.04, emissive: src.color.clone().multiplyScalar(0.16) });
+    else { m = new THREE.MeshStandardMaterial(); THREE.MeshStandardMaterial.prototype.copy.call(m, src); m.name = src.name; }
+    m.vertexColors = false;
+    if (clear) { const soft = /soft pool/i.test(m.name); m.transparent = true; m.depthWrite = false; if (!soft && !m.alphaMap) { m.opacity = /ice/i.test(m.name) ? 0.62 : /cube/i.test(m.name) ? 0.5 : /frost/i.test(m.name) ? 0.55 : /streak/i.test(m.name) ? 0.05 : /wisp/i.test(m.name) ? m.opacity : 0.07; m.roughness = Math.min(m.roughness, 0.05); m.metalness = 0; } }
+    if (/dark|podium|tower|neighbor/i.test(m.name) && /glass/i.test(m.name)) { m.metalness = 0.85; m.roughness = 0.06; }
+    if (/Ceiling|Curtain|cloth/i.test(m.name)) m.side = THREE.DoubleSide;
+    if (mode === "L") { m.lightMap = lmTex[atlas]; m.lightMapIntensity = 1; }
+    { const e = m.emissive, hi = Math.max(e.r, e.g, e.b), sat = hi ? 1 - Math.min(e.r, e.g, e.b) / hi : 0, cap = m.emissiveMap ? 1.4 : 3.2 - 2.35 * Math.min(1, sat * 1.15);   // coloured neon keeps its colour instead of burning out to white
+      if (/room letters/i.test(m.name)) { m.emissiveIntensity = 0.35; const c = { Sour: 0x1f6b2c, Cool: 0x17559c, Salty: 0x0f4f5c, Sweet: 0xc2125c, 'Sweet Room 2': 0x7a1f66, Hall: 0x7a1f66 }[room]; if (c) { m.color.set(c); m.emissive.set(c); } }
+      if (/lava coals/i.test(m.name)) m.emissiveIntensity = 3; else if (m.emissiveIntensity > cap) m.emissiveIntensity = cap;
+    }
+    for (const t of [m.map, m.emissiveMap, m.normalMap]) if (t) t.anisotropy = isTouch ? 4 : 12;
+    if (/^model chili/.test(on)) { m.roughness = 0.42; m.color.setRGB(0.8, 0.62, 0.62); }
+    surface(m, mode, room, isTouch ? null : GRAIN(m.name)); SURF.set(key, m);
   }
-  if (m.map) m.map.anisotropy = 8;
-  if (/^Ceiling/.test(o.name) || (m.name || "").includes("Ceiling")) m.side = THREE.DoubleSide;
+  o.material = m;
 });
 scene.add(gltf.scene);
 // ---------- simple ambient animations (spin, rock, flicker, pulse) ----------
@@ -158,9 +250,9 @@ function pivotFor(o, at) {
   o.parent.add(pv); pv.updateMatrixWorld(true); pv.attach(o); return { pv, bb };
 }
 const animNodes = [];
-gltf.scene.traverse(o => { if (o.name) animNodes.push(o); });
+gltf.scene.traverse(o => { if (o.userData.room !== undefined && !/~/.test(o.name)) animNodes.push(o); });
 for (const o of animNodes) {
-  const n = o.name.toLowerCase();
+  const n = nm(o).toLowerCase();
   if (/^cyclone|^wisp|^swirl ceiling|^swirl$|^gobo/.test(n)) { const { pv } = pivotFor(o); ANIM.push({ t: "spin", o: pv, sp: n.startsWith("wisp") ? 0.9 : n.startsWith("cyclone") ? 0.7 : 0.25 }); }
   else if (/^model chili|^chandelier glow/.test(n)) { const { pv } = pivotFor(o); ANIM.push({ t: "spin", o: pv, sp: 0.18 }); }
   else if (/^flame/.test(n)) { const { pv } = pivotFor(o, "bottom"); ANIM.push({ t: "flicker", o: pv, ph: Math.random() * 6 }); }
@@ -179,7 +271,7 @@ gltf.scene.traverse(o => { if (o.isMesh && /Ember Ring|Portal Glow|Marquee Bulb|
 for (const m of pulseMats) { m.userData.base = m.emissiveIntensity || 1; m.userData.ph = (m.name.length * 1.7) % 6.28; m.userData.screen = /Hub Screen|Room Letters/i.test(m.name); }
 const animScreens = [];
 gltf.scene.traverse(o => { if (o.isMesh && /^MoF Anim Screen|^Anim Screen/i.test(o.material.name || "") && o.material.map) {
-  const m = o.material.clone(); m.map = m.map.clone(); m.map.repeat.set(0.5, 0.5); m.map.needsUpdate = true;
+  const m = o.material; m.map = m.map.clone(); m.map.repeat.set(0.5, 0.5); m.map.needsUpdate = true;
   if (m.emissiveMap) { m.emissiveMap = m.map; } o.material = m; animScreens.push({ m, ph: animScreens.length * 1.3 }); } });
 const FR = [[0, 0], [0.5, 0], [0, 0.5], [0.5, 0.5]];
 // lobby TV: looping muted promo video
@@ -191,7 +283,7 @@ if (!PROMO_SRC.startsWith("PROMO")) {
   promoVid.src = PROMO_SRC;
   const vt = new THREE.VideoTexture(promoVid); vt.colorSpace = THREE.SRGBColorSpace; vt.flipY = false;
   gltf.scene.traverse(o => { if (o.isMesh && /What Makes Flavor/i.test(o.material.name || "")) {
-    const m = o.material.clone(); m.map = vt; m.emissiveMap = vt; m.emissive = new THREE.Color(1, 1, 1); m.emissiveIntensity = 0.9; o.material = m; } });
+    const m = o.material; m.map = vt; m.emissiveMap = vt; m.emissive = new THREE.Color(1, 1, 1); m.emissiveIntensity = 0.9; o.material = m; } });
   const kick = () => promoVid.play().catch(() => {});
   kick(); document.addEventListener("pointerdown", kick, { once: true }); document.addEventListener("keydown", kick, { once: true });
 }
@@ -222,22 +314,24 @@ function animate(t) {
   }
   for (const m of pulseMats) m.emissiveIntensity = m.userData.base * (m.userData.screen ? 0.92 + 0.08 * Math.sin(t * 1.2 + m.userData.ph) : 0.7 + 0.3 * Math.sin(t * 2.2 + m.userData.ph));
 }
-gltf.scene.traverse(o => { if (o.isMesh) { o.receiveShadow = true; o.castShadow = !/Floor|Ceiling|Sidewalk|skin|Track|baffle/i.test(o.name) && !o.material.transparent; } });
-const SPOTS = [];
-for (let i = 0; i < 4; i++) {
-  const sp = new THREE.SpotLight(0xfff1dc, 45, 14, 0.7, 0.9, 1.6);
-  sp.castShadow = true; sp.shadow.mapSize.set(isTouch ? 512 : 1024, isTouch ? 512 : 1024); sp.shadow.bias = -0.0004; sp.shadow.normalBias = 0.02; sp.shadow.radius = 8; sp.shadow.blurSamples = 16;
-  scene.add(sp, sp.target); SPOTS.push(sp);
+for (const R of ROLL) R.im.material = surface(R.im.material, "N", "Preshow", null);
+// photograph each room from inside so its floors, glass and metal reflect the real room
+{ const rt = new THREE.WebGLCubeRenderTarget(isTouch ? 128 : 256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), cc = new THREE.CubeCamera(0.08, 200, rt), fog = scene.fog;
+  scene.fog = null; scene.add(cc); const tm = renderer.toneMapping; renderer.toneMapping = THREE.NoToneMapping;
+  const grey = new THREE.Scene(); grey.background = new THREE.Color(0.35, 0.33, 0.32); const e0 = pmrem.fromScene(grey).texture; for (const m of SURF.values()) m.envMap = e0;
+  const hot = [...SURF.values()].filter(m => /track light|spot lens|downlight/i.test(m.name)).map(m => [m, m.emissiveIntensity]); for (const h of hot) h[0].emissiveIntensity = 16;   // fixtures at true brightness, so glossy things catch real highlights
+  for (const k in PROBE) { const P = PROBE[k]; cc.position.copy(P.at); cc.update(renderer, scene); P.env = pmrem.fromCubemap(rt.texture).texture; }
+  for (const k in PROBE) for (const m of PROBE[k].mats) { m.envMap = PROBE[k].env; m.envMapIntensity = 1; m.needsUpdate = true; }
+  for (const h of hot) h[0].emissiveIntensity = h[1]; renderer.toneMapping = tm; scene.fog = fog; scene.remove(cc); rt.dispose(); }
+// sharper artwork streams in after you start walking (computers only, phones keep the lighter set)
+async function sharpen() {
+  const idx = {"t7_art_bitter_art":[52,51640],"t8_edu_bitter":[51740,47012],"t9_floor_bitter_n":[98804,12280],"t10_floor_bitter":[111135,12954],"t11_wall_bitter":[124139,235222],"t12_art_cool_info":[359413,37412],"t13_plaque_91":[396873,43324],"t14_plaque_93":[440245,48018],"t15_edu_cool":[488310,35326],"t16_floor_cool":[523685,17362],"t17_wall_cool":[541095,105412],"t18_plaque_02":[646555,46678],"t19_floor_entry":[693283,140928],"t20_art_entry_info":[834264,41714],"t21_art_entry_art":[876030,68358],"t22_wall_entry":[944437,59008],"t23_ad_taste":[1003492,113728],"t24_sidewalk_n":[1117269,16702],"t25_sidewalk":[1134018,143382],"t26_facade_red":[1277449,67912],"t27_facade_white":[1345412,129040],"t28_frit_red":[1474499,110966],"t29_mural_sweet":[1585515,100358],"t30_plaque_12":[1685921,49302],"t31_plaque_75":[1735271,49832],"t32_floor_sweet2":[1785154,70246],"t33_wall_sweet2":[1855450,88018],"t34_gingham":[1943514,129516],"t35_what_makes_flavor":[2073086,51360],"t36_art_salty_art":[2124498,55032],"t37_salt_brick":[2179579,27140],"t38_salt_brick_n":[2206770,38720],"t39_plaque_30":[2245538,40534],"t40_edu_salty":[2286120,36278],"t41_floor_salty":[2322448,118102],"t42_wall_salty":[2440599,182652],"t43_crate_wood_n":[2623302,15840],"t44_crate_wood":[2639191,10460],"t45_floor_sour":[2649700,103194],"t46_pucker_1":[2752941,72476],"t47_pucker_2":[2825464,62230],"t48_wall_sour":[2887742,206198],"t49_plaque_61":[3093988,44696],"t50_plaque_60":[3138732,37810],"t51_edu_spicy":[3176590,41766],"t52_floor_spicy":[3218406,117394],"t53_wall_spicy":[3335849,82490],"t54_art_sweet_info":[3418392,38744],"t55_edu_sweet":[3457184,39518],"t56_floor_sweet":[3496752,94976],"t57_wall_sweet":[3591777,115134],"t58_art_sweet2_art":[3706964,60854],"t59_edu_flavor":[3767867,43694],"t60_gummy_backdrop":[3811614,299122],"t61_art_umami_info":[4110789,44226],"t62_edu_umami":[4155063,43102],"t63_floor_umami":[4198215,112390],"t64_pizza_mural":[4310655,88976],"t65_wall_umami":[4399680,272282],"t66_salty_waves":[4672012,54412],"t67_facade_cream_n":[4726477,42804],"t68_facade_cream":[4769332,31316],"t69_facade_brick":[4800699,32684],"t70_facade_stone_n":[4833436,14194],"t71_facade_stone":[4847681,16704],"t72_asphalt_n":[4864433,33208],"t73_asphalt":[4897687,42426],"t74_granite_n":[4940161,16116],"t76_podium_glass":[4956328,1874],"t77_tower_glass":[4958252,5860],"t78_normal_012":[4964161,56108],"t79_Image_0_014":[5020319,75688],"t80_Image_1_012":[5096057,24110],"t84_rgb_gradient":[5120218,2678],"t85_hq_checkin":[5122945,24710],"t86_hq_pos":[5147700,28904],"t89_fp_4":[5176647,74650],"t90_fp_3":[5251340,74726],"t91_fp_2":[5326109,74724],"t92_fp_1":[5400876,74682],"t93_normal_004":[5475607,320606],"t94_Image_0_004":[5796263,251432],"t95_Image_1_004":[6047745,103074],"t96_normal_005":[6150868,216774],"t97_Image_0_005":[6367692,141914],"t98_Image_1_005":[6509656,102674],"t99_normal_003":[6612379,390658],"t100_Image_0_003":[7003088,166482],"t101_Image_1_003":[7169621,118572],"t102_normal_001":[7288243,222866],"t103_Image_0_001":[7511160,315230],"t104_Image_1_001":[7826441,143108],"t105_normal_002":[7969599,939150],"t106_Image_0_002":[8908800,213162],"t107_Image_1_002":[9122013,134046],"t108_normal":[9256105,251978],"t109_Image_0":[9508130,294362],"t110_Image_1":[9802539,76222],"t111_photo_spot":[9878811,15768],"t113_normal_008":[9894629,139292],"t114_Image_0_009":[10033972,128342],"t115_Image_1_008":[10162365,25676],"t117_lemon_slice":[10188092,32018],"t118_Image_0_008":[10220161,279538],"t120_hq_coals_e":[10499749,22338],"t121_hq_coals":[10522135,27990],"t122_normal_007":[10550175,392688],"t123_Image_0_007":[10942914,588852],"t124_Image_1_007":[11531817,61898],"t125_normal_014":[11593765,22102],"t126_Image_0_016":[11615918,94914],"t127_Image_1_014":[11710883,12586],"t128_normal_010":[11723519,312532],"t129_Image_0_011":[12036102,341988],"t130_Image_1_010":[12378141,56650],"t131_Image_0_012":[12434842,415842],"t132_normal_009":[12850734,273956],"t133_Image_0_010":[13124741,301024],"t134_Image_1_009":[13425816,97370],"t135_hq_flame":[13523234,4246],"t136_hq_flame":[13527528,21718],"t137_normal_011":[13549296,44824],"t138_Image_0_013":[13594171,62204],"t139_Image_1_011":[13656426,20392],"t140_cotton_candy":[13676870,18454],"t141_cyclone_floor":[13695377,101156],"t142_normal_006":[13796583,70826],"t143_Image_0_006":[13867460,119138],"t144_Image_1_006":[13986649,29064],"t145_normal_013":[14015763,269818],"t146_Image_0_015":[14285632,376892],"t147_Image_1_013":[14662575,61178]}; const buf = await (await fetch(FILES.hi)).arrayBuffer(); const by = new Map();
+  for (const m of SURF.values()) for (const t of [m.map, m.emissiveMap, m.normalMap]) if (t && t.source && t.name in idx) { if (!by.has(t.name)) by.set(t.name, new Set()); by.get(t.name).add(t); }
+  for (const [n, set] of by) { const [o, l] = idx[n]; const b = await createImageBitmap(new Blob([new Uint8Array(buf, o, l)], { type: "image/webp" }), { imageOrientation: "none", premultiplyAlpha: "none", colorSpaceConversion: "none" });
+    for (const t of set) { t.dispose(); t.source.data = b; t.needsUpdate = true; } await new Promise(r => setTimeout(r, 24)); }
+  window.__sharp = true;
 }
-let spotTick = 0;
-function updateSpots() {
-  const near = data.exhibits.map(e => [Math.hypot(e.pos[0] - pos.x, e.pos[1] - pos.y), e]).sort((a, b) => a[0] - b[0]).slice(0, SPOTS.length);
-  near.forEach(([d, e], i) => {
-    const sp = SPOTS[i];
-    sp.position.set(e.pos[0] + 0.6, 4.4, -(e.pos[1] - 1.8));
-    sp.target.position.set(e.pos[0], 0.8, -e.pos[1]);
-  });
-}
+if (!isTouch && Q.get("hi") !== "0") setTimeout(() => sharpen().catch(() => {}), 400);
 const go = document.getElementById("go"); go.textContent = "Start walking"; go.classList.add("ready");
 
 // ---------- collision ----------
@@ -422,6 +516,10 @@ function fitMap() { const w = innerWidth < 700 ? 190 : 300; map.style.width = w 
 fitMap();
 
 // ---------- loop ----------
+// keep it smooth: drop resolution a notch if this device can't hold about 40 fps
+let slow = 0, fast = 0, ratio = renderer.getPixelRatio();
+function pace(dt) { if (document.hidden || Q.get("pace") === "0") return; if (dt > 0.030) slow++; else slow = Math.max(0, slow - 1);
+  if (slow > 45 && ratio > 1) { ratio = Math.max(1, ratio - 0.25); renderer.setPixelRatio(ratio); composer.setPixelRatio(ratio); slow = -60; } }
 const clock = new THREE.Clock();
 let bob = 0;
 function frame() {
@@ -469,7 +567,6 @@ function frame() {
     if (l > 0.1) bob += dt * 9;
   }
   collide(pos);
-  if ((spotTick++ % 15) === 0) updateSpots();
   camera.position.set(pos.x, EYE + Math.sin(bob) * 0.025, -pos.y);
   camera.rotation.set(pitch, yaw, 0);
   // HUD
@@ -486,11 +583,11 @@ function frame() {
   const nn = best ? best.name : "";
   if (nn !== lastNear) { nearEl.innerHTML = best ? `Now viewing <b>${best.name}</b>` : ""; nearEl.style.opacity = best ? 1 : 0; lastNear = nn; }
   drawMap();
-  animate(clock.elapsedTime);
+  animate(clock.elapsedTime); flameMat.uniforms.t.value = clock.elapsedTime; pace(dt);
   composer.render();
-  requestAnimationFrame(frame);
+  if (Q.get("step") === null) requestAnimationFrame(frame);
 }
-window.__mof = { pos, scene, camera, THREE, setView(x,y,a,pt){ pos.x=x; pos.y=y; yaw=a; pitch=pt||0; } };
+window.__mof = { step: () => { started = true; frame(); }, composer, PROBE, SURF, renderer,  pos, scene, camera, THREE, setView(x,y,a,pt){ pos.x=x; pos.y=y; yaw=a; pitch=pt||0; } };
 frame();
 addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); fitMap(); });
 </script>
