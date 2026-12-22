@@ -95,8 +95,8 @@ renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.toneMappingExposure = 1.05;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xcfe0ee);
-scene.fog = new THREE.Fog(0xcfe0ee, 40, 90);
-const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 200);
+scene.fog = new THREE.Fog(0xcbdbea, 70, 330);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 420);
 camera.rotation.order = "YXZ";
 const EYE = 1.6;
 // all light is baked: every surface carries real bounced light, reflections come from each room itself
@@ -109,7 +109,7 @@ const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight 
 if (Q.get("bloom") !== "0") composer.addPass(bloom);
 composer.addPass(new OutputPass());
 // sky with soft cloud, used for the street and for daylight reflections in the glass
-const sky = new THREE.Mesh(new THREE.SphereGeometry(180, 48, 24), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false,
+const sky = new THREE.Mesh(new THREE.SphereGeometry(380, 48, 24), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false,
   vertexShader: "varying vec3 d; void main(){ d = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }",
   fragmentShader: `varying vec3 d; float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5); }
   float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f); return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }
@@ -122,16 +122,15 @@ sky.renderOrder = -10; scene.add(sky);
 const B2T = (x, y) => new THREE.Vector3(x, 0, -y);      // Blender plan (x,y) -> three (x, -z)
 const data = await (await fetch("museum.json")).json();
 const prog = document.querySelector("#prog i");
-const FILES = { glb: "museum.glb", lmI: "lm_i.webp", lmX: "lm_x.webp", hi: "hires.zip" };
+const FILES = { street: "street.glb", glb: "museum.glb", lmI: "lm_i.webp", lmX: "lm_x.webp", hi: "hires.zip" };
 const bitmap = async (u, w) => createImageBitmap(await (await fetch(u)).blob(), { imageOrientation: "none", premultiplyAlpha: "none", colorSpaceConversion: "none", ...(w ? { resizeWidth: w, resizeHeight: w, resizeQuality: "high" } : {}) });
 const lightJob = Promise.all([bitmap(FILES.lmI, isTouch ? 2048 : 0), bitmap(FILES.lmX, isTouch ? 1024 : 0)]);
-const res = await fetch(FILES.glb);
-const total = +res.headers.get("content-length") || 28612788;
-const reader = res.body.getReader(); const chunks = []; let got = 0;
-for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; prog.style.width = Math.min(100, got / total * 100) + "%"; }
-const buf = await new Blob(chunks).arrayBuffer();
+const total = 39747732; let got = 0;
+const pull = async u => { const r = await fetch(u), rd = r.body.getReader(), ch = []; for (;;) { const { done, value } = await rd.read(); if (done) break; ch.push(value); got += value.length; prog.style.width = Math.min(100, got / total * 100) + "%"; } return new Blob(ch).arrayBuffer(); };
+const [buf, buf2] = await Promise.all([pull(FILES.glb), pull(FILES.street)]);
 const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
 const gltf = await new Promise((ok, bad) => loader.parse(buf, "", ok, bad));
+{ const g2 = await new Promise((ok, bad) => loader.parse(buf2, "", ok, bad)); gltf.scene.add(...[...g2.scene.children]); }
 
 // ---------- baked light + surfaces ----------
 const LMR = 36.0 / 1.0, PI = Math.PI;                 // files hold sqrt(light / 6)
@@ -211,12 +210,33 @@ const sugar = (a, b, op, sp) => new THREE.ShaderMaterial({ transparent: true, de
   float f = N(q) * .5 + N(q * vec3(2.2, 5., 2.2) + 4.) * .3 + N(q * vec3(5., 15., 5.) + 9.) * .2; float e = pow(abs(dot(normalize(n), normalize(v))), 1.4);
   vec3 col = mix(A, B, smoothstep(.3, .72, f)) * (.8 + .34 * f); gl_FragColor = vec4(col, op * smoothstep(0., .75, e) * smoothstep(.12, .5, f)); }` });
 const sugarC = sugar(0xf0509f, 0xffb9dc, 0.96, 0.9), sugarP = sugar(0xf566ad, 0xffcbe5, 0.85, 1.2), sugarB = sugar(0x7cc6ff, 0xe2f4ff, 0.7, 1.2);
+// projection-mapped salt table: tide, contour lines and growing crystals washing over the salt
+const projMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, uniforms: { t: flameMat.uniforms.t },
+  vertexShader: "varying vec3 p, n; void main(){ p = (modelMatrix * vec4(position, 1.)).xyz; n = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.); }",
+  fragmentShader: `varying vec3 p, n; uniform float t; vec2 H(vec2 q){ return fract(sin(vec2(dot(q, vec2(127.1, 311.7)), dot(q, vec2(269.5, 183.3)))) * 43758.5); }
+  float N(vec2 q){ vec2 i = floor(q), f = fract(q); f = f*f*(3.-2.*f); return mix(mix(H(i).x, H(i+vec2(1,0)).x, f.x), mix(H(i+vec2(0,1)).x, H(i+vec2(1,1)).x, f.x), f.y); }
+  float F(vec2 q){ float a = 0., b = .5; for (int i = 0; i < 4; i++) { a += b * N(q); q = mat2(.8, -.6, .6, .8) * q * 2.03 + 3.7; b *= .5; } return a; }
+  float V(vec2 q){ vec2 i = floor(q), f = fract(q); float a = 9., b = 9.; for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) { vec2 g = vec2(x, y); float d = length(g + H(i + g) - f); if (d < a) { b = a; a = d; } else b = min(b, d); } return b - a; }
+  void main(){ vec2 q = p.xz - vec2(4.05, -27.95); float r = length(q / vec2(1.0, .75)); vec2 w = vec2(F(q * 1.6 + t * .06), F(q * 1.6 + 9. - t * .05));
+    float h = F(q * 1.7 + w * 1.5 + vec2(t * .045, -t * .03)) + .08 * sin(r * 9. - t * 1.7); float k = h * 11., l = abs(fract(k) - .5) / max(fwidth(k), .001); float line = 1. - smoothstep(.6, 2.0, l);
+    float ph = smoothstep(.0, .35, sin(t * .22)); 
+    vec3 sea = mix(vec3(.0, .16, .24), vec3(.02, .62, .62), smoothstep(.25, .5, h)); sea = mix(sea, vec3(.95, .68, .28), smoothstep(.56, .64, h)); sea = mix(sea, vec3(1., .93, .8), smoothstep(.68, .78, h)); sea += line * vec3(.55, 1., .92) * .75;
+    float c = V(q * 4.2 + w * .5), fr = smoothstep(.0, .05, c); float gl = pow(max(0., sin(t * 1.4 + H(floor(q * 4.2)).x * 40.)), 6.);
+    vec3 cry = mix(vec3(1.25, .95, .88), mix(vec3(.82, .22, .26), vec3(1., .55, .46), h * 1.3), fr) + gl * .22;
+    float grow = smoothstep(ph * 1.5 - .12, ph * 1.5 - .3, r + (h - .5) * .5); vec3 col = mix(sea, cry, grow); col += (1. - smoothstep(.0, .05, abs(r + (h - .5) * .5 - ph * 1.5 + .2))) * vec3(1., .9, .6) * step(.02, ph) * .8;
+    float rip = fract(t * .17), rr = length(q - vec2(.35, .15)); col += exp(-pow((rr - rip * 1.3) * 16., 2.)) * (1. - rip) * vec3(.6, 1., .95);
+    gl_FragColor = vec4(col * (.62 + .45 * max(n.y, 0.)), .9 * (1. - smoothstep(.93, 1.04, r))); }` });
+const beamMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { t: flameMat.uniforms.t },
+  vertexShader: "varying vec3 p, n, v; void main(){ p = (modelMatrix * vec4(position, 1.)).xyz; n = normalize(mat3(modelMatrix) * normal); v = cameraPosition - p; gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.); }",
+  fragmentShader: "varying vec3 p, n, v; uniform float t; void main(){ float a = atan(p.z + 27.95, p.x - 4.05), y = clamp((p.y - .75) / 2.9, 0., 1.); float s = .6 + .4 * sin(a * 9. + t * .5) * sin(a * 23. - t * .8); gl_FragColor = vec4(vec3(.42, .95, .88) * s, .11 * pow(abs(dot(normalize(n), normalize(v))), 1.6) * (.25 + .75 * y * y)); }" });
 gltf.scene.updateMatrixWorld(true);
 gltf.scene.traverse(o => {
   if (!o.isMesh) return;
   let owner = o; while (owner && owner.userData.room === undefined) owner = owner.parent;
   const room = owner ? owner.userData.room : "Out", on = owner ? nm(owner) : nm(o), src = o.material, g = o.geometry;
   if (/Flame Sprite/i.test(src.name)) { o.material = flameMat; o.renderOrder = 5; o.frustumCulled = false; return; }
+  if (/^projection map/.test(on)) { o.material = projMat; o.renderOrder = 2; return; }
+  if (/^projection beam/.test(on)) { o.material = beamMat; o.renderOrder = 6; return; }
   if (/^cyclone|^wisp/.test(on)) { o.material = on.startsWith('cyclone') ? sugarC : /blue/i.test(src.name) ? sugarB : sugarP; o.renderOrder = 3; return; }
   if (g.attributes.color) { g.setAttribute("bake", g.attributes.color); g.deleteAttribute("color"); }
   const jelly = /gummy/i.test(src.name) && !/backdrop/i.test(src.name) && !src.map;
@@ -229,15 +249,16 @@ gltf.scene.traverse(o => {
     m.vertexColors = false;
     if (clear) { const soft = /soft pool/i.test(m.name); m.transparent = true; m.depthWrite = false; if (!soft && !m.alphaMap) { m.opacity = /ice/i.test(m.name) ? 0.62 : /cube/i.test(m.name) ? 0.5 : /frost/i.test(m.name) ? 0.55 : /streak/i.test(m.name) ? 0.05 : /wisp/i.test(m.name) ? m.opacity : 0.07; m.roughness = Math.min(m.roughness, 0.05); m.metalness = 0; } }
     if (/dark|podium|tower|neighbor/i.test(m.name) && /glass/i.test(m.name)) { m.metalness = 0.85; m.roughness = 0.06; }
-    if (/Ceiling|Curtain|cloth/i.test(m.name)) m.side = THREE.DoubleSide;
+    if (/Ceiling|Curtain|cloth|Slate|Bark/i.test(m.name)) m.side = THREE.DoubleSide;
     if (mode === "L") { m.lightMap = lmTex[atlas]; m.lightMapIntensity = 1; }
     { const e = m.emissive, hi = Math.max(e.r, e.g, e.b), sat = hi ? 1 - Math.min(e.r, e.g, e.b) / hi : 0, cap = m.emissiveMap ? 1.4 : 3.2 - 2.35 * Math.min(1, sat * 1.15);   // coloured neon keeps its colour instead of burning out to white
       if (/room letters/i.test(m.name)) { m.emissiveIntensity = 0.35; const c = { Sour: 0x1f6b2c, Cool: 0x17559c, Salty: 0x0f4f5c, Sweet: 0xc2125c, 'Sweet Room 2': 0x7a1f66, Hall: 0x7a1f66 }[room]; if (c) { m.color.set(c); m.emissive.set(c); } }
+      if (/Logo Red Lit|Brand Red Logo/i.test(m.name)) { m.color.setRGB(0.42, 0.016, 0.001); m.emissive.setRGB(1, 0.03, 0.001); m.emissiveIntensity = 0.4; }   // true brand red: lit softly enough not to bleach to pink
       if (/lava coals/i.test(m.name)) m.emissiveIntensity = 3; else if (m.emissiveIntensity > cap) m.emissiveIntensity = cap;
     }
     for (const t of [m.map, m.emissiveMap, m.normalMap]) if (t) t.anisotropy = isTouch ? 4 : 12;
     if (/^model chili/.test(on)) { m.roughness = 0.42; m.color.setRGB(0.8, 0.62, 0.62); }
-    surface(m, mode, room, isTouch ? null : GRAIN(m.name)); SURF.set(key, m);
+    surface(m, mode, room, isTouch || /logo/i.test(m.name) ? null : GRAIN(m.name)); SURF.set(key, m);
   }
   o.material = m;
 });
@@ -316,7 +337,7 @@ function animate(t) {
 }
 for (const R of ROLL) R.im.material = surface(R.im.material, "N", "Preshow", null);
 // photograph each room from inside so its floors, glass and metal reflect the real room
-{ const rt = new THREE.WebGLCubeRenderTarget(isTouch ? 128 : 256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), cc = new THREE.CubeCamera(0.08, 200, rt), fog = scene.fog;
+{ const rt = new THREE.WebGLCubeRenderTarget(isTouch ? 128 : 256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), cc = new THREE.CubeCamera(0.08, 420, rt), fog = scene.fog;
   scene.fog = null; scene.add(cc); const tm = renderer.toneMapping; renderer.toneMapping = THREE.NoToneMapping;
   const grey = new THREE.Scene(); grey.background = new THREE.Color(0.35, 0.33, 0.32); const e0 = pmrem.fromScene(grey).texture; for (const m of SURF.values()) m.envMap = e0;
   const hot = [...SURF.values()].filter(m => /track light|spot lens|downlight/i.test(m.name)).map(m => [m, m.emissiveIntensity]); for (const h of hot) h[0].emissiveIntensity = 16;   // fixtures at true brightness, so glossy things catch real highlights
@@ -325,7 +346,7 @@ for (const R of ROLL) R.im.material = surface(R.im.material, "N", "Preshow", nul
   for (const h of hot) h[0].emissiveIntensity = h[1]; renderer.toneMapping = tm; scene.fog = fog; scene.remove(cc); rt.dispose(); }
 // sharper artwork streams in after you start walking (computers only, phones keep the lighter set)
 async function sharpen() {
-  const idx = {"t7_art_bitter_art":[52,51640],"t8_edu_bitter":[51740,47012],"t9_floor_bitter_n":[98804,12280],"t10_floor_bitter":[111135,12954],"t11_wall_bitter":[124139,235222],"t12_art_cool_info":[359413,37412],"t13_plaque_91":[396873,43324],"t14_plaque_93":[440245,48018],"t15_edu_cool":[488310,35326],"t16_floor_cool":[523685,17362],"t17_wall_cool":[541095,105412],"t18_plaque_02":[646555,46678],"t19_floor_entry":[693283,140928],"t20_art_entry_info":[834264,41714],"t21_art_entry_art":[876030,68358],"t22_wall_entry":[944437,59008],"t23_ad_taste":[1003492,113728],"t24_sidewalk_n":[1117269,16702],"t25_sidewalk":[1134018,143382],"t26_facade_red":[1277449,67912],"t27_facade_white":[1345412,129040],"t28_frit_red":[1474499,110966],"t29_mural_sweet":[1585515,100358],"t30_plaque_12":[1685921,49302],"t31_plaque_75":[1735271,49832],"t32_floor_sweet2":[1785154,70246],"t33_fp_1":[1855443,74682],"t34_fp_2":[1930168,74724],"t35_fp_3":[2004935,74726],"t36_fp_4":[2079704,74650],"t37_wall_sweet2":[2154404,88018],"t38_gingham":[2242468,129516],"t39_what_makes_flavor":[2372040,51360],"t40_art_salty_art":[2423452,55032],"t41_salt_brick":[2478533,27140],"t42_salt_brick_n":[2505724,38720],"t43_plaque_30":[2544492,40534],"t44_edu_salty":[2585074,36278],"t45_floor_salty":[2621402,118102],"t46_wall_salty":[2739553,182652],"t47_crate_wood_n":[2922256,15840],"t48_crate_wood":[2938145,10460],"t49_floor_sour":[2948654,103194],"t50_pucker_1":[3051895,72476],"t51_pucker_2":[3124418,62230],"t52_wall_sour":[3186696,206198],"t53_plaque_61":[3392942,44696],"t54_plaque_60":[3437686,37810],"t55_edu_spicy":[3475544,41766],"t56_floor_spicy":[3517360,117394],"t57_wall_spicy":[3634803,82490],"t58_art_sweet_info":[3717346,38744],"t59_edu_sweet":[3756138,39518],"t60_floor_sweet":[3795706,94976],"t61_wall_sweet":[3890731,115134],"t62_art_sweet2_art":[4005918,60854],"t63_edu_flavor":[4066821,43694],"t64_gummy_backdrop":[4110568,299122],"t65_art_umami_info":[4409743,44226],"t66_edu_umami":[4454017,43102],"t67_floor_umami":[4497169,112390],"t68_pizza_mural":[4609609,88976],"t69_wall_umami":[4698634,272282],"t70_salty_waves":[4970966,54412],"t71_facade_cream_n":[5025431,42804],"t72_facade_cream":[5068286,31316],"t73_facade_brick":[5099653,32684],"t74_facade_stone_n":[5132390,14194],"t75_facade_stone":[5146635,16704],"t76_asphalt_n":[5163387,33208],"t77_asphalt":[5196641,42426],"t78_granite_n":[5239115,16116],"t80_podium_glass":[5255282,1874],"t81_tower_glass":[5257206,5860],"t82_normal_012":[5263115,56108],"t83_Image_0_014":[5319273,75688],"t84_Image_1_012":[5395011,24110],"t88_rgb_gradient":[5419172,2678],"t89_hq_checkin":[5421899,24710],"t90_hq_pos":[5446654,28904],"t93_normal_001":[5475607,222866],"t94_Image_0_001":[5698523,315230],"t95_Image_1_001":[6013803,143108],"t96_normal_002":[6156960,939150],"t97_Image_0_002":[7096160,213162],"t98_Image_1_002":[7309372,134046],"t99_normal":[7443463,251978],"t100_Image_0":[7695488,294362],"t101_Image_1":[7989897,76222],"t102_normal_003":[8066169,390658],"t103_Image_0_003":[8456878,166482],"t104_Image_1_003":[8623411,118572],"t105_normal_005":[8742033,216774],"t106_Image_0_005":[8958858,141914],"t107_Image_1_005":[9100823,102674],"t108_normal_004":[9203547,320606],"t109_Image_0_004":[9524204,251432],"t110_Image_1_004":[9775687,103074],"t111_photo_spot":[9878811,15768],"t113_normal_008":[9894629,139292],"t114_Image_0_009":[10033972,128342],"t115_Image_1_008":[10162365,25676],"t117_lemon_slice":[10188092,32018],"t118_Image_0_008":[10220161,279538],"t120_hq_coals_e":[10499749,22338],"t121_hq_coals":[10522135,27990],"t122_normal_007":[10550175,392688],"t123_Image_0_007":[10942914,588852],"t124_Image_1_007":[11531817,61898],"t125_normal_014":[11593765,22102],"t126_Image_0_016":[11615918,94914],"t127_Image_1_014":[11710883,12586],"t128_normal_010":[11723519,312532],"t129_Image_0_011":[12036102,341988],"t130_Image_1_010":[12378141,56650],"t131_Image_0_012":[12434842,415842],"t132_normal_009":[12850734,273956],"t133_Image_0_010":[13124741,301024],"t134_Image_1_009":[13425816,97370],"t135_hq_flame":[13523234,4246],"t136_hq_flame":[13527528,21718],"t137_normal_011":[13549296,44824],"t138_Image_0_013":[13594171,62204],"t139_Image_1_011":[13656426,20392],"t140_cotton_candy":[13676870,18454],"t141_cyclone_floor":[13695377,101156],"t142_normal_006":[13796583,70826],"t143_Image_0_006":[13867460,119138],"t144_Image_1_006":[13986649,29064],"t145_normal_013":[14015763,269818],"t146_Image_0_015":[14285632,376892],"t147_Image_1_013":[14662575,61178]}; const buf = await (await fetch(FILES.hi)).arrayBuffer(); const by = new Map();
+  const idx = {"t7_art_bitter_info":[53,45114],"t8_edu_bitter":[45215,47012],"t9_floor_bitter_n":[92279,12280],"t10_floor_bitter":[104610,12954],"t11_wall_bitter":[117614,235222],"t12_art_cool_info":[352888,37412],"t13_art_cool_art":[390351,57118],"t14_plaque_91":[447517,43324],"t15_plaque_93":[490889,48018],"t16_edu_cool":[538954,35326],"t17_floor_cool":[574329,17362],"t18_wall_cool":[591739,105412],"t19_plaque_02":[697199,46678],"t20_floor_entry":[743927,140928],"t21_art_entry_info":[884908,41714],"t22_art_entry_art":[926674,68358],"t23_wall_entry":[995081,59008],"t24_chalk_sign":[1054138,115724],"t25_sidewalk_n":[1169911,16702],"t26_sidewalk":[1186660,143382],"t27_facade_red":[1330091,67912],"t28_facade_white":[1398054,129040],"t29_frit_red":[1527141,110966],"t30_mural_sweet":[1638157,100358],"t31_plaque_12":[1738563,49302],"t32_plaque_75":[1787913,49832],"t33_floor_sweet2":[1837796,70246],"t34_fp_1":[1908085,74682],"t35_fp_2":[1982810,74724],"t36_fp_3":[2057577,74726],"t37_fp_4":[2132346,74650],"t38_wall_sweet2":[2207046,88018],"t39_gingham":[2295110,129516],"t40_what_makes_flavor":[2424682,51360],"t41_art_salty_info":[2476095,42230],"t42_salt_brick":[2518374,27140],"t43_salt_brick_n":[2545565,38720],"t44_plaque_30":[2584333,40534],"t45_edu_salty":[2624915,36278],"t46_floor_salty":[2661243,118102],"t47_wall_salty":[2779394,182652],"t48_crate_wood_n":[2962097,15840],"t49_crate_wood":[2977986,10460],"t50_floor_sour":[2988495,103194],"t51_pucker_1":[3091736,72476],"t52_pucker_2":[3164259,62230],"t53_wall_sour":[3226537,206198],"t54_plaque_61":[3432783,44696],"t55_plaque_60":[3477527,37810],"t56_edu_spicy":[3515385,41766],"t57_floor_spicy":[3557201,117394],"t58_wall_spicy":[3674644,82490],"t59_edu_sweet":[3757182,39518],"t60_floor_sweet":[3796750,94976],"t61_wall_sweet":[3891775,115134],"t62_art_sweet2_art":[4006962,60854],"t63_edu_flavor":[4067865,43694],"t64_gummy_backdrop":[4111612,299122],"t65_art_umami_art":[4410786,50954],"t66_edu_umami":[4461788,43102],"t67_floor_umami":[4504940,112390],"t68_pizza_mural":[4617380,88976],"t69_wall_umami":[4706405,272282],"t70_salty_waves":[4978737,54412],"t71_st_redbrick_n":[5033201,78122],"t72_st_redbrick":[5111373,82792],"t73_st_stone_n":[5194214,9584],"t74_st_stone":[5203845,12640],"t75_st_concrete_n":[5216537,30500],"t76_st_concrete":[5247087,6242],"t77_tower_glass":[5253379,5860],"t78_st_grass_n":[5259288,84322],"t79_st_grass":[5343657,10272],"t80_st_colonial_n":[5353981,71424],"t81_st_colonial":[5425455,87770],"t82_st_hotel_n":[5513274,84678],"t83_st_hotel":[5597999,63824],"t84_asphalt_n":[5661871,33208],"t85_asphalt":[5695125,42426],"t86_st_brickwall_n":[5737604,54512],"t87_st_brickwall":[5792167,37670],"t88_st_limestone_n":[5829890,8848],"t89_st_limestone":[5838789,8050],"t90_st_mosaic":[5846887,81936],"t91_granite_n":[5928871,16116],"t93_st_panel_n":[5945036,2858],"t94_st_panel":[5947941,3748],"t95_podium_glass":[5951740,1874],"t96_st_busonly":[5953663,45214],"t97_st_bike":[5998923,32382],"t98_st_brickpave_n":[6031358,38924],"t99_st_brickpave":[6070333,23644],"t100_normal_014":[6094027,56108],"t101_Image_0_016":[6150186,75688],"t102_Image_1_014":[6225925,24110],"t106_hq_checkin":[6250085,24710],"t107_hq_pos":[6274841,28904],"t110_normal_004":[6303795,320606],"t111_Image_0_004":[6624452,251432],"t112_Image_1_004":[6875935,103074],"t113_normal_005":[6979059,216774],"t114_Image_0_005":[7195884,141914],"t115_Image_1_005":[7337849,102674],"t116_normal_003":[7440573,390658],"t117_Image_0_003":[7831282,166482],"t118_Image_1_003":[7997815,118572],"t119_normal_001":[8116437,222866],"t120_Image_0_001":[8339354,315230],"t121_Image_1_001":[8654635,143108],"t122_normal_006":[8797793,197970],"t123_Image_0_006":[8995814,108048],"t124_Image_1_006":[9103913,71912],"t125_normal_002":[9175875,939150],"t126_Image_0_002":[10115076,213162],"t127_Image_1_002":[10328289,134046],"t128_st_sign_4th":[10462386,4222],"t130_st_sign_chestnut":[10466664,5840],"t131_st_sign_oneway":[10472558,5610],"t132_st_sign_parking":[10478223,14272],"t134_photo_spot":[10492545,15768],"t136_normal_010":[10508363,139292],"t137_Image_0_011":[10647706,128342],"t138_Image_1_010":[10776099,25676],"t139_normal_009":[10801825,343580],"t140_Image_0_010":[11145456,517598],"t141_Image_1_009":[11663105,91694],"t143_lemon_slice":[11754850,32018],"t144_Image_0_009":[11786919,279538],"t146_hq_coals_e":[12066507,22338],"t147_hq_coals":[12088893,27990],"t148_normal_008":[12116933,392688],"t149_Image_0_008":[12509672,588852],"t150_Image_1_008":[13098575,61898],"t151_normal_016":[13160523,22102],"t152_Image_0_018":[13182676,94914],"t153_Image_1_016":[13277641,12586],"t154_normal_012":[13290277,312532],"t155_Image_0_013":[13602860,341988],"t156_Image_1_012":[13944899,56650],"t157_Image_0_014":[14001600,415842],"t158_normal_011":[14417492,273956],"t159_Image_0_012":[14691499,301024],"t160_Image_1_011":[14992574,97370],"t161_hq_flame":[15089992,4246],"t162_hq_flame":[15094286,21718],"t163_normal_013":[15116054,44824],"t164_Image_0_015":[15160929,62204],"t165_Image_1_013":[15223184,20392],"t166_cotton_candy":[15243628,18454],"t167_cyclone_floor":[15262135,101156],"t168_normal_007":[15363341,70826],"t169_Image_0_007":[15434218,119138],"t170_Image_1_007":[15553407,29064],"t171_normal_015":[15582521,269818],"t172_Image_0_017":[15852390,376892],"t173_Image_1_015":[16229333,61178]}; const buf = await (await fetch(FILES.hi)).arrayBuffer(); const by = new Map();
   for (const m of SURF.values()) for (const t of [m.map, m.emissiveMap, m.normalMap]) if (t && t.source && t.name in idx) { if (!by.has(t.name)) by.set(t.name, new Set()); by.get(t.name).add(t); }
   for (const [n, set] of by) { const [o, l] = idx[n]; const b = await createImageBitmap(new Blob([new Uint8Array(buf, o, l)], { type: "image/webp" }), { imageOrientation: "none", premultiplyAlpha: "none", colorSpaceConversion: "none" });
     for (const t of set) { t.dispose(); t.source.data = b; t.needsUpdate = true; } await new Promise(r => setTimeout(r, 24)); }
@@ -370,7 +391,7 @@ function collide(p) {               // p: {x,y} plan coords, pushes out of walls
     }
   }
   const W = data.building.site_width || data.building.width, D = data.building.depth;
-  p.x = Math.max(-17, Math.min(W + 2, p.x)); p.y = Math.max(-17, Math.min(D - 0.4, p.y));
+  p.x = Math.max(-21, Math.min(W + 2, p.x)); p.y = Math.max(-21, Math.min(D - 0.4, p.y));
 }
 
 // ---------- player ----------
