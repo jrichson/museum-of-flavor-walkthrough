@@ -86,14 +86,26 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
 const isTouch = matchMedia("(pointer: coarse)").matches;
+// ---------- how much this device can hold: 0 full, 1 light, 2 lightest ----------
+const QL = new URLSearchParams(location.search).get("lite"), RUN = "mof_run", FLOOR = "mof_floor", mem = { get: k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
+let LV = isTouch || (navigator.deviceMemory || 8) <= 4 ? 1 : 0;
+{ const last = mem.get(RUN), fl = mem.get(FLOOR), now = Date.now(); if (fl && now - fl.t < 864e5) LV = Math.max(LV, fl.lv);
+  if (last && last.open && now - last.t < 9e5) { LV = Math.min(2, Math.max(LV, last.lv + 1)); mem.set(FLOOR, { lv: LV, t: now }); }   // the page died last time: come back lighter
+  if (QL !== null) LV = +QL; }
+const beat = open => mem.set(RUN, { open, lv: LV, t: Date.now() });
+beat(true); setInterval(() => { if (!document.hidden) beat(true); }, 5000); addEventListener("pagehide", () => beat(false)); addEventListener("pageshow", e => { if (e.persisted) beat(true); }); document.addEventListener("visibilitychange", () => beat(!document.hidden));
 document.getElementById("keys").innerHTML = isTouch
   ? "Left thumb: walk &nbsp;·&nbsp; Right thumb: look around<br>Tap the map to jump to a spot"
   : "W A S D or arrows: walk &nbsp;·&nbsp; Mouse: look &nbsp;·&nbsp; Shift: walk faster<br><b>G</b>: guests on / off &nbsp;·&nbsp; <b>M</b>: sound on / off<br>Click the map to jump &nbsp;·&nbsp; Esc: pause";
 
 // ---------- renderer / scene ----------
 const canvas = document.getElementById("gl");
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-renderer.setPixelRatio(Math.min(devicePixelRatio, isTouch ? 1.5 : 2));
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });   // edges are smoothed in the composer, a second smoothed buffer here only eats memory
+const GPU = (() => { try { const g = renderer.getContext(), x = g.getExtension("WEBGL_debug_renderer_info"); return String(g.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : g.RENDERER)); } catch (e) { return ""; } })(), SMALLGPU = /intel|uhd|iris|mali|adreno|basic render|swiftshader|llvmpipe|radeon\(tm\) graphics|vega \d/i.test(GPU);
+if (SMALLGPU && QL === null) { LV = Math.max(LV, 1); beat(true); }   // shared-memory graphics get the light set
+const fitRatio = () => Math.min(devicePixelRatio, isTouch ? 1.5 : 2, Math.sqrt((LV === 2 ? 0.7e6 : LV ? 1.2e6 : SMALLGPU ? 2.1e6 : 3.6e6) / Math.max(1, innerWidth * innerHeight)));
+renderer.setPixelRatio(fitRatio());
+canvas.addEventListener("webglcontextlost", e => { e.preventDefault(); if (LV < 2) { mem.set(FLOOR, { lv: LV + 1, t: Date.now() }); beat(false); location.reload(); } else { const d = document.createElement("div"); d.style.cssText = "position:fixed;inset:0;z-index:99;display:grid;place-content:center;text-align:center;background:#fff6ec;color:#3a0f28;font:600 18px Poppins,sans-serif;padding:24px"; d.innerHTML = "This device ran out of graphics memory.<br>Close a few tabs or apps, then reload."; document.body.append(d); } });
 renderer.setSize(innerWidth, innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NeutralToneMapping;
@@ -107,12 +119,12 @@ const EYE = 1.6; let lift = 0;
 // all light is baked: every surface carries real bounced light, reflections come from each room itself
 const Q = new URLSearchParams(location.search);
 const pmrem = new THREE.PMREMGenerator(renderer);
-const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio(), { type: THREE.HalfFloatType, samples: 4 }));
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio(), { type: THREE.HalfFloatType, samples: LV === 2 ? 0 : 4 }));
 composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight);
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.2, 0.55, 1.15);
 if (Q.get("bloom") !== "0") composer.addPass(bloom);
-composer.addPass(new OutputPass());
+{ const out = new OutputPass(); out.needsSwap = false; composer.addPass(out); }   // one full-size buffer instead of two
 // sky with soft cloud, used for the street and for daylight reflections in the glass
 const sky = new THREE.Mesh(new THREE.SphereGeometry(380, 48, 24), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false,
   vertexShader: "varying vec3 d; void main(){ d = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }",
@@ -127,10 +139,11 @@ sky.renderOrder = -10; scene.add(sky);
 const B2T = (x, y) => new THREE.Vector3(x, 0, -y);      // Blender plan (x,y) -> three (x, -z)
 const data = await (await fetch("museum.json")).json();
 const prog = document.querySelector("#prog i");
-const FILES = { street: "street.glb", glb: "museum.glb", lmI: "lm_i.webp", lmX: "lm_x.webp", hi: "hires.zip", people: "people.zip", sound: "sound.zip" };
+const FILES = { street: "street.glb", glb: "museum.glb", lmI: "lm_i.webp", lmX: "lm_x.webp", hi: "hires.zip", people: "people.zip", sound: "sound.zip" }, FIDX = LV ? "idxS" : "idx";
+if (LV) Object.assign(FILES, { street: "street_s.glb", glb: "museum_s.glb", lmI: "lm_i_s.webp", lmX: "lm_x_s.webp", people: "people_s.zip" });
 const bitmap = async (u, w) => createImageBitmap(await (await fetch(u)).blob(), { imageOrientation: "none", premultiplyAlpha: "none", colorSpaceConversion: "none", ...(w ? { resizeWidth: w, resizeHeight: w, resizeQuality: "high" } : {}) });
-const lightJob = Promise.all([bitmap(FILES.lmI, isTouch ? 2048 : 0), bitmap(FILES.lmX, isTouch ? 1024 : 0)]);
-const total = 40882472; let got = 0;
+const lightJob = Promise.all([bitmap(FILES.lmI), bitmap(FILES.lmX)]);
+const total = LV ? 31434016 : 40882472; let got = 0;
 const pull = async u => { const r = await fetch(u), rd = r.body.getReader(), ch = []; for (;;) { const { done, value } = await rd.read(); if (done) break; ch.push(value); got += value.length; prog.style.width = Math.min(100, got / total * 100) + "%"; } return new Blob(ch).arrayBuffer(); };
 const [buf, buf2] = await Promise.all([pull(FILES.glb), pull(FILES.street)]);
 const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
@@ -279,7 +292,7 @@ gltf.scene.traverse(o => {
     }
     for (const t of [m.map, m.emissiveMap, m.normalMap]) if (t) t.anisotropy = isTouch ? 4 : 12;
     if (/^model chili/.test(on)) { m.roughness = 0.42; m.color.setRGB(0.8, 0.62, 0.62); }
-    surface(m, mode, room, isTouch || /logo/i.test(m.name) ? null : GRAIN(m.name)); SURF.set(key, m);
+    surface(m, mode, room, LV || /logo/i.test(m.name) ? null : GRAIN(m.name)); SURF.set(key, m);
   }
   o.material = m;
 });
@@ -360,22 +373,30 @@ function animate(t) {
 }
 for (const R of ROLL) R.im.material = surface(R.im.material, "N", "Preshow", null);
 // photograph each room from inside so its floors, glass and metal reflect the real room
-{ const rt = new THREE.WebGLCubeRenderTarget(isTouch ? 128 : 256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), cc = new THREE.CubeCamera(0.08, 420, rt), fog = scene.fog;
+{ const rt = new THREE.WebGLCubeRenderTarget(LV ? 128 : 256, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), cc = new THREE.CubeCamera(0.08, 420, rt), fog = scene.fog;
   scene.fog = null; scene.add(cc); const tm = renderer.toneMapping; renderer.toneMapping = THREE.NoToneMapping;
   const grey = new THREE.Scene(); grey.background = new THREE.Color(0.35, 0.33, 0.32); const e0 = pmrem.fromScene(grey).texture; for (const m of SURF.values()) m.envMap = e0;
   const hot = [...SURF.values()].filter(m => /track light|spot lens|downlight/i.test(m.name)).map(m => [m, m.emissiveIntensity]); for (const h of hot) h[0].emissiveIntensity = 16;   // fixtures at true brightness, so glossy things catch real highlights
   for (const k in PROBE) { const P = PROBE[k]; cc.position.copy(P.at); cc.update(renderer, scene); P.env = pmrem.fromCubemap(rt.texture).texture; }
   for (const k in PROBE) for (const m of PROBE[k].mats) { m.envMap = PROBE[k].env; m.envMapIntensity = 1; m.needsUpdate = true; }
   for (const h of hot) h[0].emissiveIntensity = h[1]; renderer.toneMapping = tm; scene.fog = fog; scene.remove(cc); rt.dispose(); }
+// once a picture is on the graphics card the decoded copy in memory is dead weight: let it go
+async function letGo(list) {
+  const all = [...new Set(list)].filter(t => t && t.isTexture && typeof ImageBitmap !== "undefined" && t.image instanceof ImageBitmap); let n = 0;
+  for (const t of all) { if (t.image.width) { window.__texMB = (window.__texMB || 0) + t.image.width * t.image.height * 5.33 / 1048576; renderer.initTexture(t); } if (++n % 6 === 0) await new Promise(r => setTimeout(r, 0)); }
+  for (const b of new Set(all.map(t => t.image))) b.close();
+}
+const texOf = root => { const L = []; root.traverse(o => { for (const m of [].concat(o.material || [])) { for (const k in m) if (m[k] && m[k].isTexture) L.push(m[k]); } }); return L; };
+await letGo([...texOf(scene), ...lmTex]);
 // sharper artwork streams in after you start walking (computers only, phones keep the lighter set)
 async function sharpen() {
   const idx = {"t6_art_bitter_art":[52,51640],"t7_edu_bitter":[51740,47012],"t8_floor_bitter_n":[98804,12280],"t9_floor_bitter":[111134,12954],"t10_wall_bitter":[124138,235222],"t11_art_cool_art":[359411,57118],"t12_art_cool_info":[416581,37412],"t13_plaque_91":[454041,43324],"t14_plaque_93":[497413,48018],"t15_edu_cool":[545478,35326],"t16_floor_cool":[580853,17362],"t17_wall_cool":[598263,105412],"t18_plaque_02":[703723,46678],"t19_floor_entry":[750451,140928],"t20_wall_entry":[891428,59008],"t21_chalk_sign":[950485,115724],"t22_sidewalk_n":[1066258,16702],"t23_sidewalk":[1083007,143382],"t24_facade_red":[1226438,67912],"t25_facade_white":[1294401,129040],"t26_frit_red":[1423488,110966],"t27_plaque_12":[1534502,49302],"t28_plaque_75":[1583852,49832],"t29_floor_sweet2":[1633735,70246],"t30_fp_1":[1704024,77504],"t31_fp_2":[1781571,75056],"t32_fp_3":[1856670,75272],"t33_fp_4":[1931985,79112],"t34_wall_sweet2":[2011147,88018],"t35_gingham":[2099211,129516],"t36_what_makes_flavor":[2228783,51360],"t37_art_salty_art":[2280195,55032],"t38_salt_brick":[2335276,27140],"t39_salt_brick_n":[2362467,38720],"t40_plaque_30":[2401235,40534],"t41_edu_salty":[2441817,36278],"t42_floor_salty":[2478145,118102],"t43_wall_salty":[2596296,182652],"t44_crate_wood_n":[2778999,15840],"t45_crate_wood":[2794888,10460],"t46_floor_sour":[2805397,103194],"t47_pucker_1":[2908638,72476],"t48_pucker_2":[2981161,62230],"t49_wall_sour":[3043439,206198],"t50_plaque_61":[3249685,44696],"t51_plaque_60":[3294429,37810],"t52_edu_spicy":[3332287,41766],"t53_floor_spicy":[3374103,117394],"t54_wall_spicy":[3491546,82490],"t55_edu_sweet":[3574084,39518],"t56_floor_sweet":[3613652,94976],"t57_wall_sweet":[3708677,115134],"t58_art_sweet2_info":[3823865,40568],"t59_edu_flavor":[3864482,43694],"t60_gummy_backdrop":[3908229,299122],"t61_art_umami_info":[4207404,44226],"t62_edu_umami":[4251678,43102],"t63_floor_umami":[4294830,112390],"t64_normal_011":[4407269,273956],"t65_Image_0_012":[4681275,301024],"t66_Image_1_011":[4982349,97370],"t67_pizza_mural":[5079769,88976],"t68_wall_umami":[5168794,272282],"t69_salty_waves":[5441126,54412],"t70_st_redbrick_n":[5495590,78122],"t71_st_redbrick":[5573762,82792],"t72_st_stone_n":[5656603,9584],"t73_st_stone":[5666234,12640],"t74_st_concrete_n":[5678926,30500],"t75_st_concrete":[5709476,6242],"t76_tower_glass":[5715768,5860],"t77_st_grass_n":[5721677,84322],"t78_st_grass":[5806046,10272],"t79_st_colonial_n":[5816370,71424],"t80_st_colonial":[5887844,87770],"t81_st_hotel_n":[5975663,84678],"t82_st_hotel":[6060388,63824],"t83_asphalt_n":[6124260,33208],"t84_asphalt":[6157514,42426],"t85_st_brickwall_n":[6199993,54512],"t86_st_brickwall":[6254556,37670],"t87_st_limestone_n":[6292279,8848],"t88_st_limestone":[6301178,8050],"t89_granite_n":[6309276,16116],"t91_st_panel_n":[6325441,2858],"t92_st_panel":[6328346,3748],"t93_podium_glass":[6332145,1874],"t94_st_busonly":[6334068,45214],"t95_st_bike":[6379328,32382],"t96_st_brickpave_n":[6411763,38924],"t97_st_brickpave":[6450738,23644],"t98_normal_014":[6474431,56108],"t99_Image_0_016":[6530589,75688],"t100_Image_1_014":[6606328,24110],"t104_hq_checkin":[6630488,24710],"t105_hq_pos":[6655244,28904],"t110_normal_004":[6684198,320606],"t111_Image_0_004":[7004855,251432],"t112_Image_1_004":[7256338,103074],"t113_normal_005":[7359462,216774],"t114_Image_0_005":[7576287,141914],"t115_Image_1_005":[7718252,102674],"t116_normal_003":[7820976,390658],"t117_Image_0_003":[8211685,166482],"t118_Image_1_003":[8378218,118572],"t119_normal_001":[8496840,222866],"t120_Image_0_001":[8719757,315230],"t121_Image_1_001":[9035038,143108],"t122_normal_006":[9178196,197970],"t123_Image_0_006":[9376217,108048],"t124_Image_1_006":[9484316,71912],"t125_normal_002":[9556278,939150],"t126_Image_0_002":[10495479,213162],"t127_Image_1_002":[10708692,134046],"t128_st_sign_4th":[10842789,4222],"t130_st_sign_chestnut":[10847067,5840],"t131_st_sign_oneway":[10852961,5610],"t132_st_sign_parking":[10858626,14272],"t134_photo_spot":[10872948,15768],"t136_normal_010":[10888766,139292],"t137_Image_0_011":[11028109,128342],"t138_Image_1_010":[11156502,25676],"t139_normal_009":[11182228,343580],"t140_Image_0_010":[11525859,517598],"t141_Image_1_009":[12043508,91694],"t142_lemon_slice":[12135253,32018],"t143_Image_0_009":[12167322,279538],"t144_hq_coals_e":[12446910,22338],"t145_hq_coals":[12469296,27990],"t146_normal_016":[12497336,22102],"t147_Image_0_018":[12519489,94914],"t148_Image_1_016":[12614454,12586],"t149_normal_012":[12627090,312532],"t150_Image_0_013":[12939673,341988],"t151_Image_1_012":[13281712,56650],"t152_normal_008":[13338412,392688],"t153_Image_0_008":[13731151,588852],"t154_Image_1_008":[14320054,61898],"t155_Image_0_014":[14382003,415842],"t156_hq_flame":[14797893,4246],"t157_hq_flame":[14802187,21718],"t158_normal_013":[14823955,44824],"t159_Image_0_015":[14868830,62204],"t160_Image_1_013":[14931085,20392],"t161_cotton_candy":[14951529,18454],"t162_cyclone_floor":[14970036,101156],"t163_normal_007":[15071242,70826],"t164_Image_0_007":[15142119,119138],"t165_Image_1_007":[15261308,29064],"t166_normal_015":[15290422,269818],"t167_Image_0_017":[15560291,376892],"t168_Image_1_015":[15937234,61178]}; const buf = await (await fetch(FILES.hi)).arrayBuffer(); const by = new Map();
-  for (const m of SURF.values()) for (const t of [m.map, m.emissiveMap, m.normalMap]) if (t && t.source && t.name in idx) { if (!by.has(t.name)) by.set(t.name, new Set()); by.get(t.name).add(t); }
+  for (const m of SURF.values()) for (const t of [m.map, m.emissiveMap, m.normalMap]) if (t && t.source && t.name in idx && !/_n$|normal_|Image_/.test(t.name)) { if (!by.has(t.name)) by.set(t.name, new Set()); by.get(t.name).add(t); }
   for (const [n, set] of by) { const [o, l] = idx[n]; const b = await createImageBitmap(new Blob([new Uint8Array(buf, o, l)], { type: "image/webp" }), { imageOrientation: "none", premultiplyAlpha: "none", colorSpaceConversion: "none" });
-    for (const t of set) { t.dispose(); t.source.data = b; t.needsUpdate = true; } await new Promise(r => setTimeout(r, 24)); }
+    for (const t of set) { t.dispose(); t.source.data = b; t.needsUpdate = true; } await letGo([...set]); await new Promise(r => setTimeout(r, 24)); }
   window.__sharp = true;
 }
-if (!isTouch && Q.get("hi") !== "0") setTimeout(() => sharpen().catch(() => {}), 400);
+if (Q.get("hi") ? Q.get("hi") === "1" : !LV && !SMALLGPU) setTimeout(() => sharpen().catch(() => {}), 400);
 const go = document.getElementById("go"); go.textContent = "Walk in with guests"; go.classList.add("ready");
 
 // ---------- collision ----------
@@ -567,7 +588,7 @@ const unzip = (buf, e) => buf.slice(e[0], e[0] + e[1]);
 async function loadCrowd() {
   CROWD.time = 0;
   const zip = await (await fetch(FILES.people)).arrayBuffer(), rnd = Math.random, pick = a => a[Math.floor(rnd() * a.length)], cl = (v, a, b) => Math.max(a, Math.min(b, v));
-  const g = await new Promise((ok, bad) => loader.parse(unzip(zip, CR.idx.glb), "", ok, bad)); const mot = new Int16Array(unzip(zip, CR.idx.motion)), pb = new Uint8Array(unzip(zip, CR.idx.probe));
+  const g = await new Promise((ok, bad) => loader.parse(unzip(zip, CR[FIDX].glb), "", ok, bad)); const mot = new Int16Array(unzip(zip, CR[FIDX].motion)), pb = new Uint8Array(unzip(zip, CR[FIDX].probe));
   const GEO = {}, MAT = {}; g.scene.updateMatrixWorld(true);
   g.scene.traverse(o => { if (!o.isMesh) return; const [k, n] = nm(o).split("~"), key = n.replace(/ /g, "_"); if (k === "P" || k === "H") GEO[k + key] = [o.geometry, o.matrixWorld.clone()]; else MAT[k + key] = o.material; });
   const NB = CR.bones.length, BI = Object.fromEntries(CR.bones.map((b, i) => [b.replace("Bip01_", ""), i]));
@@ -653,10 +674,10 @@ async function loadCrowd() {
   // families, couples and grandparents who tour the museum
   const FAM = [["c_F1", "c_M3"], ["c_F2", "c_M4", "c_M6"], ["f01", "m17", "g1b:.86", "k1:.78"], ["f06", "g2", "k1b:.8"], ["m04", "fp2", "k2c:.8"], ["f13x", "m03", "g1:.9"], ["f03", "m10"], ["m12", "k2:.98", "k2b:.8"], ["f08", "f03b", "g1c:.84"], ["f05", "m08", "g1c:.8", "k1c:.94"], ["m14", "f09", "k1:.8"], ["m01", "f12"], ["m07", "f01b", "k1b:.95", "g1b:.76"]].map(f => f.map(n => n === "f13x" ? "gran" : n));
   const KEY = /gummy|cookie|cyclone|tunnel|sardine|pour|sour/;
-  const STOPS = CR.stops, N = STOPS.length, taken = Array(N).fill(null), G = CROWD.groups; const nG = isTouch ? 8 : 12;
+  const STOPS = CR.stops, N = STOPS.length, taken = Array(N).fill(null), G = CROWD.groups; const nG = LV === 2 ? 4 : LV ? 7 : 12;
   const mk = s => { let [n, k] = s.split(":"); if (!CR.looks[n]) n = "m01"; return new Person(n, k ? +k : 0.97 + rnd() * 0.06); };
   // spread them evenly around the loop, most already inside
-  const iS = n => STOPS.findIndex(q => q.n === n), first = (isTouch ? ["cookie", "pour", "gummy", "cyclone", "sour", "shopA", "sardine", "desk"] : ["cookie", "sour", "desk", "gummy", "cyclone", "pour", "tunnel", "sardine", "shopA", "world", "pay", "grape"]).map(iS);
+  const iS = n => STOPS.findIndex(q => q.n === n), first = (LV ? ["cookie", "pour", "gummy", "cyclone", "sour", "shopA", "sardine", "desk"] : ["cookie", "sour", "desk", "gummy", "cyclone", "pour", "tunnel", "sardine", "shopA", "world", "pay", "grape"]).map(iS);
   FAM.slice(0, nG).forEach((f, i) => { const m = f.map(mk), si = first[i], old = f.some(q => /gran|m03|m14/.test(q)); const kids = m.filter(q => q.kid), big = m.filter(q => !q.kid), mm = [...kids, ...big];
     const g = { m: mm, stop: si, s: STOPS[si].s, st: "dwell", until: 4 + rnd() * 16, v: old ? 0.78 : 0.95 + rnd() * 0.1 }; mm.forEach((p, j) => { p.lag = p.kid ? (j % 2 ? 0.1 : -0.35) : 0.55 + (j - kids.length) * 0.12; p.lat = (j - (mm.length - 1) / 2) * 0.5; if (old && !p.kid) p.walk = p.S.male ? "m_walk_slow_01" : "f_walk_stroll_01"; });
     G.push(g); taken[si] = g; arrive(g); mm.forEach(p => { p.x = p.tx; p.y = p.ty; p.a = dirTo(p, ...(p.lk || STOPS[si].look)); if (p.spot) p.k = 0.99; }); });
@@ -679,7 +700,7 @@ async function loadCrowd() {
   still.filter(p => p.mode === "swing").forEach(p => { p.a = 0; ride(p, sway, p.x, 0.76 - 0.5 * p.gait, p.y); });
   // passers-by on the sidewalks
   const street = []; const LN = CR.lanes.map(l => { const c = [0]; for (let i = 1; i < l.length; i++) c.push(c[i - 1] + Math.hypot(l[i][0] - l[i - 1][0], l[i][1] - l[i - 1][1])); return [l, c]; });
-  [[0, "f09", "m08b"], [1, "m17"], [2, "f05", "g2b:.85"], [1, "f01", "k1c:.85"], [0, "m14b"], [4, "f03b", "m12"], [1, "m04", "f12"], [0, "f08", "g1c:.8"], [3, "m07"]].slice(0, isTouch ? 4 : 9).forEach(([li, ...f]) => { const m = f.map(mk), L = LN[li]; m.forEach((p, j) => { p.lat = (j - (m.length - 1) / 2) * 0.62; p.lag = j * 0.1; }); street.push({ m, L, s: rnd() * L[1][L[1].length - 1], v: 1.05 + rnd() * 0.25, fresh: true }); });
+  [[0, "f09", "m08b"], [1, "m17"], [2, "f05", "g2b:.85"], [1, "f01", "k1c:.85"], [0, "m14b"], [4, "f03b", "m12"], [1, "m04", "f12"], [0, "f08", "g1c:.8"], [3, "m07"]].slice(0, LV === 2 ? 0 : LV ? 3 : 9).forEach(([li, ...f]) => { const m = f.map(mk), L = LN[li]; m.forEach((p, j) => { p.lat = (j - (m.length - 1) / 2) * 0.62; p.lag = j * 0.1; }); street.push({ m, L, s: rnd() * L[1][L[1].length - 1], v: 1.05 + rnd() * 0.25, fresh: true }); });
   const fr = new THREE.Frustum(), PM = new THREE.Matrix4(), SP = new THREE.Sphere(new THREE.Vector3(), 1.25); let tick = 0;
   const host = still.find(p => /^c_M5/.test(p.look)), desk = still.filter(p => p.mode === "checkin" || p.mode === "till"), home = new Map([host, ...desk].filter(Boolean).map(p => [p, p.lk])); const HI = { out: true, t: -99, d: -99, inT: 0, ph: 0 };
   function welcome(dt) {
@@ -728,6 +749,7 @@ async function loadCrowd() {
     }
   };
   for (let i = 0; i < 300; i++) CROWD.update(0.1, true);
+  { const L = []; for (const p of CROWD.people) for (const m of p.mats) L.push(m.map); await letGo(L); for (const k in MAT) { const t = MAT[k].map; if (t && t.image && t.image.close) t.image.close(); } }
   CROWD.stops = STOPS; CROWD.ready = true; CROWD.root.visible = CROWD.on; CROWD.count = CROWD.people.length;
 }
 const guestBtn = document.getElementById("guestBtn"); let crowdJob = null;
@@ -739,7 +761,7 @@ const SND = { on: true, ctx: null, ch: {}, last: 0 }; const sndBtn = document.ge
 const SPOT = { laugh: [12.3, 9.7], vortex: [4.75, 9.9], stomp: [1.35, 16.4], laugh2: [2, 16.6], points: [0.4, 16.4], till: [12.2, 3], wow: [4, 22] };
 const boxGain = (k, r) => { const b = roomBox[k]; if (!b) return 0; const d = Math.hypot(Math.max(b[0] - pos.x, 0, pos.x - b[2]), Math.max(b[1] - pos.y, 0, pos.y - b[3])); return Math.max(0, 1 - d / r) ** 2; };
 async function startSound() {
-  if (SND.ctx || !data.sound) return; const C = SND.ctx = new (window.AudioContext || window.webkitAudioContext)(); SND.out = C.createGain(); SND.out.gain.value = SND.on ? 1 : 0; const lim = C.createDynamicsCompressor(); lim.threshold.value = -10; SND.out.connect(lim); lim.connect(C.destination); C.resume();
+  if (SND.ctx || !data.sound) return; const C = SND.ctx = new (window.AudioContext || window.webkitAudioContext)(LV ? { sampleRate: 24000 } : undefined); SND.out = C.createGain(); SND.out.gain.value = SND.on ? 1 : 0; const lim = C.createDynamicsCompressor(); lim.threshold.value = -10; SND.out.connect(lim); lim.connect(C.destination); C.resume();
   const zip = await (await fetch(FILES.sound)).arrayBuffer();
   for (const k in data.sound) { const [o, l, dur] = data.sound[k], b = await C.decodeAudioData(zip.slice(o, o + l)), s = C.createBufferSource(), g = C.createGain(); if (k.startsWith('v_')) { SND.voice ||= {}; SND.voice[k] = b; continue; } g.gain.value = 0; s.buffer = b; s.loop = true; { s.loopStart = 0.1; s.loopEnd = 0.1 + dur; } let last = g; if (SPOT[k]) { const p = C.createPanner(); p.panningModel = "HRTF"; p.refDistance = 1.6; p.rolloffFactor = 1.9; p.positionX.value = SPOT[k][0]; p.positionY.value = 1.1; p.positionZ.value = -SPOT[k][1]; g.connect(p); last = p; } if (k === "music") { const f = SND.lp = C.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 16000; g.connect(f); last = f; } s.connect(g); last.connect(SND.out); s.start(0, Math.random() * dur * (k === "music" ? 0 : 0.8)); SND.ch[k] = g; }
 }
@@ -831,9 +853,9 @@ function frame() {
   composer.render();
   if (Q.get("step") === null) requestAnimationFrame(frame);
 }
-window.__mof = { CROWD, SND, setGuests, step: () => { started = true; frame(); }, composer, PROBE, SURF, renderer,  pos, scene, camera, THREE, setView(x,y,a,pt){ pos.x=x; pos.y=y; yaw=a; pitch=pt||0; } };
+window.__mof = { LV, GPU, CROWD, SND, setGuests, step: () => { started = true; frame(); }, composer, PROBE, SURF, renderer,  pos, scene, camera, THREE, setView(x,y,a,pt){ pos.x=x; pos.y=y; yaw=a; pitch=pt||0; } };
 frame();
-addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); fitMap(); });
+addEventListener("resize", () => { ratio = Math.min(ratio, fitRatio()); renderer.setPixelRatio(ratio); composer.setPixelRatio(ratio); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); fitMap(); });
 </script>
 </body>
 </html>
